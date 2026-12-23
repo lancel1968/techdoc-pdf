@@ -22,3 +22,21 @@ jobs:
         with:
           name: TechDocPDF-Windows-preview
           path: dist/TechDocPDF/
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installation
+        shell: pwsh
+        run: |
+          $p = Start-Process .\installer-output\TechDoc-PDF-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          & "$env:LOCALAPPDATA\Programs\TechDocPDF\TechDocPDF.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TechDocPDF-Installer-preview
+          path: installer-output/TechDoc-PDF-Setup.exe
