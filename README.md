@@ -48,3 +48,15 @@ Conservative blank-page detection, batch processing, heading inference, GUI, cro
 ## Privacy and license
 
 See PRIVACY.md and LICENSE. Only synthetic or appropriately licensed test data may be contributed.
+
+## Experimental features
+
+```sh
+techdoc-pdf input-folder new-output-folder --compress
+techdoc-pdf manual.pdf cleaned-output --remove-blank
+python gui.py
+```
+
+Batch mode processes immediate PDF files and writes batch-report.json. The GUI requires Tkinter. Heading inference uses simple numbering and chapter patterns, not AI. Blank removal is deliberately conservative: it only considers pages without content streams, annotations or local resources; it skips bookmarked documents and never removes all pages. Scanned white pages are not detected. JSON records original page numbers and removed pages. These features are experimental and require validation.
+
+中文：支持文件夹批处理、基础章节推断、保守空白页清理和桌面界面。请先使用副本测试，核对页码及图纸完整性。
