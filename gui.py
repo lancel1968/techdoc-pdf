@@ -35,7 +35,7 @@ def main():
         if not source.get() or not output.get() or Path(output.get()).exists():
             messagebox.showerror("Input","Choose a source and a new output directory.")
             return
-        cmd = [sys.executable,"-m","techdoc_pdf",source.get(),output.get(),"--language",language.get()]
+        cmd = [sys.executable] + (["--worker"] if getattr(sys, "frozen", False) else ["-m", "techdoc_pdf"]) + [source.get(),output.get(),"--language",language.get()]
         for enabled,flag in [(ocr.get(),"--ocr"),(compress.get(),"--compress"),(blank.get(),"--remove-blank")]:
             if enabled: cmd.append(flag)
         def worker():
