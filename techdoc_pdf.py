@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import subprocess
+import shutil
 from pathlib import Path
 from pypdf import PdfReader
 import pikepdf
@@ -24,6 +25,8 @@ def headings(pages):
     return result
 
 def process(source, output, *, ocr=False, language="eng", compress=False, remove_blank=False):
+    if ocr and not shutil.which('ocrmypdf'):
+        raise RuntimeError('OCR engine is missing. This preview supports compression and extraction without OCR.')
     output.mkdir(parents=True, exist_ok=False)
     original = source
     if ocr:
@@ -59,7 +62,7 @@ def process(source, output, *, ocr=False, language="eng", compress=False, remove
     (output / "document.md").write_text("\n\n".join(f'## PDF page {x["page"]}\n\n{x["text"]}' for x in pages), encoding="utf-8")
     (output / "document.txt").write_text("\n\n".join(f'PDF page {x["page"]}\n{x["text"]}' for x in pages), encoding="utf-8")
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("output", type=Path)
@@ -67,7 +70,7 @@ def main():
     p.add_argument("--language", default="eng")
     p.add_argument("--compress", action="store_true")
     p.add_argument("--remove-blank", action="store_true")
-    a = p.parse_args()
+    a = p.parse_args(argv)
     options = dict(ocr=a.ocr, language=a.language, compress=a.compress, remove_blank=a.remove_blank)
     if a.source.is_file():
         process(a.source, a.output, **options)
