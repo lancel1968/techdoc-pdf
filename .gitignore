@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private OCR caches and generated fixtures
+.techdoc-ocr-cache/
+.ci-ocr-cache/
+qc-ci-*/
+private_qc*/
+private_*manifest.json
+private_*config.json
