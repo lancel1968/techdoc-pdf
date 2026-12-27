@@ -25,13 +25,13 @@ class IndexTests(unittest.TestCase):
             result=ti.build(src,p/"index",ocr=False,correction_file=correction)
             self.assertEqual(result["pages"],3)
             self.assertEqual(src.read_bytes(),before)
-            rows=json.loads((p/"index"/"pages.json").read_text())["pages"]
+            rows=json.loads((p/"index"/"pages.json").read_text(encoding="utf-8"))["pages"]
             self.assertEqual(rows[1]["type"],"electrical")
             self.assertEqual(rows[1]["rotation"],90)
             self.assertEqual(ti.search(p/"index","12345678")[0]["page"],3)
             self.assertEqual(ti.search(p/"index","急停")[0]["page"],2)
             self.assertEqual(ti.search(p/"index","xyz-not-present"),[])
-            self.assertIn("searchable.pdf", (p/"index"/"search.html").read_text())
+            self.assertIn("searchable.pdf", (p/"index"/"search.html").read_text(encoding="utf-8"))
             ti.merge(p/"index",p/"index"/"classified",p/"merged.pdf")
             with fitz.open(p/"merged.pdf") as doc:
                 self.assertEqual(len(doc),3)
