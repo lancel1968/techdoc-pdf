@@ -46,8 +46,11 @@ def main():
             return
         button.config(state="normal")
         index_button.config(state="normal")
-        status.set("处理完成" if code == 0 else "处理失败")
-        if code != 0:
+        status.set("处理完成" if code == 0 else "处理完成 · QC未通过" if code == 2 else "处理失败")
+        if code == 2:
+            messagebox.showwarning("QC 未通过","文件已保留，请查看 QC 报告及原始图纸。")
+            if log: webbrowser.open(Path(log).resolve().as_uri())
+        elif code != 0:
             messagebox.showerror("处理失败",log[-3000:])
         elif log:
             webbrowser.open(Path(log).resolve().as_uri())
@@ -55,8 +58,8 @@ def main():
         if not source.get() or not output.get() or Path(output.get()).exists():
             messagebox.showerror("Input","Choose a source and a new output directory.")
             return
-        if ocr.get() and not shutil.which("ocrmypdf"):
-            messagebox.showerror("OCR 不可用","本版本尚未集成 OCR 引擎，请取消 OCR 后测试压缩。")
+        if ocr.get() and not shutil.which("tesseract"):
+            messagebox.showerror("OCR 不可用","请安装 Tesseract，并将它添加到 PATH。")
             return
         cmd = [source.get(),output.get(),"--language",language.get()]
         for enabled,flag in [(ocr.get(),"--ocr"),(compress.get(),"--compress"),(blank.get(),"--remove-blank")]:
@@ -65,7 +68,12 @@ def main():
             try:
                 process_cli(cmd)
                 results.put((0,""))
-            except (Exception, SystemExit) as exc:
+            except SystemExit as exc:
+                if exc.code == 2:
+                    path=Path(cmd[1])/"search.html"
+                    results.put((2,str(path) if path.is_file() else ""))
+                else:results.put((1,str(exc)))
+            except Exception as exc:
                 results.put((1,str(exc)))
         button.config(state="disabled")
         index_button.config(state="disabled")
@@ -87,8 +95,8 @@ def main():
         def worker():
             try:
                 from techdoc_index import build
-                build(Path(src),Path(dst),language=lang,vision_model=vis or None,semantic_model=sem or None)
-                results.put((0,str(Path(dst)/"search.html")))
+                result=build(Path(src),Path(dst),language=lang,vision_model=vis or None,semantic_model=sem or None)
+                results.put((0 if result["qc_gate_passed"] else 2,str(Path(dst)/"search.html")))
             except Exception as exc:
                 results.put((1,str(exc)))
         button.config(state="disabled")
