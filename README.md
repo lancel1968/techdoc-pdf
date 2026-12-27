@@ -4,7 +4,7 @@ Local-first, open-source PDF digitization for technical documents. Early develop
 
 ## Features
 
-- Optional OCR via OCRmyPDF and Tesseract.
+- Page-level QC OCR via Tesseract; optional legacy OCRmyPDF mode.
 - Lossless PDF stream compression via pikepdf (size reduction is not guaranteed).
 - Page-indexed text extraction to Markdown, TXT and JSON.
 - Existing PDF bookmark extraction into JSON.
@@ -20,7 +20,7 @@ cd techdoc-pdf
 python -m pip install .
 ```
 
-For OCR, install OCRmyPDF and its system dependencies using the [official instructions](https://ocrmypdf.readthedocs.io/en/latest/installation.html). Install the Tesseract language packs you need.
+For QC OCR, install the indexing extras and Tesseract language packs. The explicit legacy OCRmyPDF mode uses its [official installation instructions](https://ocrmypdf.readthedocs.io/en/latest/installation.html).
 
 ## Usage
 
@@ -35,7 +35,7 @@ Outputs: pages.json (1-based PDF page references and bookmarks), document.md, do
 
 ## Limitations
 
-OCR accuracy varies with scan quality. Existing text pages are skipped by OCR. Tables and engineering drawings are not semantically reconstructed. Bookmark extraction is not automatic heading recognition. Compression may not reduce scanned image size significantly. Verify extracted values against the original document before engineering use.
+OCR accuracy varies with scan quality. Image-heavy pages with partial text are OCRed; native digital pages are validated. Ruled tables have coordinate-based extraction; engineering drawings are not semantically reconstructed. Bookmark extraction is not automatic heading recognition. Compression may not reduce scanned image size significantly. Verify extracted values against the original document before engineering use.
 
 ## 中文说明
 
@@ -145,3 +145,123 @@ optional local model fields. Batch CLI workflows remain unchanged.
 
 PyMuPDF is an optional dependency with AGPL/commercial licensing. Review dependency
 licensing and distribution obligations before bundling Windows executables.
+
+## Page-level QC, incremental OCR and coordinate layout
+
+The new OCR path is enabled by both `techdoc-index build` and the normal
+`techdoc-pdf ... --ocr` command. Install `.[index]` and Tesseract with the
+required language packs. The prior OCRmyPDF route is available only when
+explicitly requested through `techdoc-pdf ... --legacy-ocr`; it does not
+provide the new QC reports.
+
+```sh
+techdoc-index build manual.pdf output --language eng+chi_sim --jobs 4 \
+  --dpi 220 --technical-dpi 300 --retry-dpi 400 --cache-dir ./local-ocr-cache
+techdoc-pdf manual.pdf output2 --ocr --language eng+chi_sim
+```
+
+The default QC gate exits with code 2 if a page or document fails validation;
+the searchable PDF and reports are still written. `--allow-qc-fail` retains a
+zero exit status for workflows that deliberately accept review queues. A true
+blank-source candidate is retained and flagged for review. Source and output
+page counts are independently checked; an original page that is absent from
+the input can only be detected against a supplied expected count/reference.
+A nonblank page with empty or missing extracted text, suspicious markup,
+uncovered text-like regions, ambiguous layout, unexplained part/position
+disagreement, missing reference tokens, or very low engine confidence can
+trigger a single higher-DPI retry. The final assembled PDF is also checked.
+Both attempts, selected result, reasons and protected-token disagreements are
+recorded. A retry that loses recognized parts-table semantics cannot silently
+turn a failed page into a pass. QC is conservative and heuristic; a fail
+requests human verification and does not establish actual source error.
+
+### Structured results
+
+- `pages.json` retains raw OCR and native text, normalized coordinates,
+  source geometry, raw words, layout blocks, aligned bilingual rows, ruled
+  table cells, parallel tables, protected tokens and both attempts.
+- `table_cells.csv` contains grid, row, column, bounding box, raw cell text
+  and word references.
+- `paired_table_rows.csv` pairs adjacent tables by vertical geometry.
+  Position/part number/description roles are only assigned when a recognizable
+  left table header supports them. Both sides stay separate and disagreements
+  are flagged. Words crossing a cell boundary stay unassigned.
+- `unruled_column_candidates.csv` preserves coordinate-separated status-code and description line candidates for suitable unruled lists; these are not verified cells.
+- `bilingual_rows.csv` groups columns before aligning rows. Lines that do not
+  align remain unpaired. Differences in protected numeric/unit/code strings
+  are possible translation or OCR issues, never silent corrections.
+- `qc_report.json`, `qc_pages.csv`, `qc_issues.csv` and `qc_summary.md`
+  show page-level QA results, attempt DPI, failure codes and evidence.
+  When `GITHUB_STEP_SUMMARY` is defined, the same compact list is appended to
+  the GitHub Actions job summary, without extracted private text.
+- `searchable.pdf` preserves the original visible graphic and the selected
+  actual OCR text layer. The structured outputs provide a separate
+  coordinate reading order; PDF viewers can still copy the underlying
+  Tesseract ordering. Table structure is inferred from ruled grids; borderless
+  and irregular tables are flagged instead of guessing cell or wire relations.
+
+OCR text, source translation, model numbers, part numbers, state codes,
+range punctuation and values/units are never rewritten using a dictionary,
+regex, fuzzy search, or cross-language comparison. The raw JSON is the
+authoritative recognized evidence; import CSV columns as text when using a
+spreadsheet to avoid automatic number/date conversion. OCR and generated
+descriptions must be checked against original drawings before engineering use.
+
+### Reference expectations and glossary
+
+Supply a local JSON file with `--qc-config`:
+
+```json
+{
+  "expected_page_count": 12,
+  "terms": ["example conveyor", "安全继电器"],
+  "protected_patterns": {"site_model": "\\bMODEL-[A-Z0-9]+\\b"},
+  "pages": {
+    "12": {"required_tokens": ["MODEL-X123"], "layout": "table"},
+    "5": {"layout": "bilingual"}
+  }
+}
+```
+
+Do not put proprietary expectations, manuals, or extracted content into this
+public repository. The dictionary/regex are used for literal evidence and
+validation, never replacement. Required tokens are literal, case-sensitive
+reference evidence and are not produced from a guess. Chinese recognition
+requires the appropriate Tesseract language pack; English-only runs cannot
+validate Chinese transcription.
+
+The default incremental cache is a local `.techdoc-ocr-cache` directory
+beside the output directory. `--cache-dir` selects a shared local cache and
+`techdoc-index ... --no-cache` disables it. Keys fingerprint the actual
+rendered page, DPI, segmentation mode, preprocessing, OCR engine executable
+and installed model data when discoverable. Cache entries retain text and
+the OCR layer and are checksum-checked before reuse. QC rules are always
+reevaluated even when OCR is reused. Treat caches/reports as confidential.
+
+### Regression
+
+Public CI uses synthetic scans and tests for missed last pages, failed text
+layers, high-DPI retry, blank pages, code residues, coordinate-based bilingual
+alignment, table offsets, paired part IDs, protected tokens, cache corruption
+and step-summary output. The workflow runs both a passing and an intentionally
+failing synthetic scan. It uploads only synthetic QC reports.
+
+To run **private** regression tests against local classified manuals, provide
+a manifest such as the following (example page numbers only):
+
+```json
+{"cases":[
+  {"file":"review.pdf","page":1,"case":"poor scan","expect_retry":true},
+  {"file":"table.pdf","page":2,"layout":"table","required_tokens":["MODEL-X123"]},
+  {"file":"text.pdf","page":3,"layout":"bilingual"}
+]}
+```
+
+```sh
+python run_private_regression.py /local/classified /local/cases.json /local/regression-output --language eng+chi_sim
+```
+
+The runner records original group/page, QA status and attempts, source-image
+stream preservation, required-token and layout checks. It fails if a regression
+assertion fails, independently of whether a deliberately difficult page is
+correctly flagged by QC. The actual private sample files stay off GitHub.
