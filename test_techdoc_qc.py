@@ -120,6 +120,17 @@ class QCLayoutTests(unittest.TestCase):
         self.assertEqual(chosen,0)
         self.assertEqual(warning["code"],"protected_token_attempt_disagreement")
 
+    def test_graphic_marks_are_not_bilingual_columns(self):
+        words=[]
+        for i in range(10):
+            y=.2+i*.055
+            words.extend([word("K10",.12,y,conf=50),word("X2",.7,y,conf=50)])
+        r={"ocr_status":"ok","ocr_confidence":50,"ocr_words":words,"ocr_image_size":[1000,1000],"ocr_text":"K10 X2"}
+        q=qc.assess({"page":1,"type":"electrical"},r,{"blank_candidate":False,"ink_fraction":.15,"grids":[]},qc.read_config(),"eng")
+        self.assertIsNone(q["layout"]["gutter"])
+        self.assertEqual(q["status"],"review")
+        self.assertFalse(any(i["severity"]=="fail" for i in q["issues"]))
+
     def test_cache_settings_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);image=p/"image.png";Image.new("L",(100,100),255).save(image)
