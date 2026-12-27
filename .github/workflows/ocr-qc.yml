@@ -1,0 +1,92 @@
+name: OCR QC regression
+
+on:
+  pull_request:
+    paths:
+      - 'techdoc_*.py'
+      - 'test_techdoc_*.py'
+      - 'run_private_regression.py'
+      - 'pyproject.toml'
+      - '.github/workflows/ocr-qc.yml'
+  push:
+    branches: [main, feature/technical-manual-index]
+    paths:
+      - 'techdoc_*.py'
+      - 'test_techdoc_*.py'
+      - 'run_private_regression.py'
+      - 'pyproject.toml'
+      - '.github/workflows/ocr-qc.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim
+          python -m pip install '.[index]'
+          tesseract --list-langs
+      - name: Run synthetic regression tests
+        run: python -m unittest -v test_techdoc_index.py test_techdoc_qc.py
+      - name: Create synthetic OCR fixtures
+        run: |
+          python - <<'PY'
+          import fitz,json
+          from pathlib import Path
+          with fitz.open() as doc:
+              for text in ("MOTOR TEST 12345678", "LAST PAGE 87654321"):
+                  with fitz.open() as orig:
+                      p=orig.new_page(width=595,height=842)
+                      p.insert_text((70,100),text,fontsize=30)
+                      pix=p.get_pixmap(matrix=fitz.Matrix(3,3),colorspace=fitz.csGRAY)
+                      q=doc.new_page(width=595,height=842)
+                      q.insert_image(q.rect,stream=pix.tobytes("png"))
+              doc.save("synthetic.pdf")
+          Path("synthetic_config.json").write_text(json.dumps({"expected_page_count":2,"pages":{"2":{"required_tokens":["87654321"]}}}))
+          Path("synthetic_failure_config.json").write_text(json.dumps({"expected_page_count":2,"pages":{"2":{"required_tokens":["NONEXISTENT_REFERENCE_0000"]}}}))
+          Path("synthetic_overrides.csv").write_text("page,type,rotation\n1,text,0\n2,text,0\n")
+          PY
+      - name: Verify QC gate and Step Summary
+        run: |
+          techdoc-index build synthetic.pdf qc-ci-success --language eng --jobs 2 --qc-config synthetic_config.json --overrides synthetic_overrides.csv --cache-dir .ci-ocr-cache
+          set +e
+          techdoc-index build synthetic.pdf qc-ci-failure --language eng --jobs 2 --qc-config synthetic_failure_config.json --overrides synthetic_overrides.csv --cache-dir .ci-ocr-cache
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("qc-ci-failure/qc_report.json").read_text())
+          assert 2 in r["failed_pages"] and 2 in r["retried_pages"], r
+          assert Path("qc-ci-failure/searchable.pdf").is_file()
+          PY
+          echo "Synthetic failure correctly stopped the OCR QC gate while retaining outputs." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload synthetic QC reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-ocr-qc-reports
+          path: |
+            qc-ci-success/qc_report.json
+            qc-ci-success/qc_pages.csv
+            qc-ci-success/qc_summary.md
+            qc-ci-failure/qc_report.json
+            qc-ci-failure/qc_pages.csv
+            qc-ci-failure/qc_summary.md
+          if-no-files-found: warn

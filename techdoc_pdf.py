@@ -6,7 +6,6 @@ import subprocess
 import shutil
 from pathlib import Path
 from pypdf import PdfReader
-import pikepdf
 
 def blank(page):
     # Only remove structurally empty pages; preserve scans, forms and drawings.
@@ -24,10 +23,19 @@ def headings(pages):
                 result.append({"title": line, "page": page["page"], "method": "heuristic"})
     return result
 
-def process(source, output, *, ocr=False, language="eng", compress=False, remove_blank=False):
+def process(source, output, *, ocr=False, language="eng", compress=False, remove_blank=False,
+            legacy_ocr=False, cache_dir=None, qc_config=None, retry_dpi=400, jobs=4):
+    qc_summary=None
+    if ocr and not legacy_ocr:
+        try:from techdoc_index import build
+        except ModuleNotFoundError as exc:raise RuntimeError("Install the indexing dependencies: pip install 'techdoc-pdf[index]'") from exc
+        qc_summary=build(source,output,language=language,cache_dir=cache_dir,qc_config=qc_config,retry_dpi=retry_dpi,jobs=jobs)
+        source=output/"searchable.pdf"
+        ocr=False
+    else:
+        output.mkdir(parents=True, exist_ok=False)
     if ocr and not shutil.which('ocrmypdf'):
         raise RuntimeError('OCR engine is missing. This preview supports compression and extraction without OCR.')
-    output.mkdir(parents=True, exist_ok=False)
     original = source
     if ocr:
         target = output / "searchable.pdf"
@@ -45,6 +53,7 @@ def process(source, output, *, ocr=False, language="eng", compress=False, remove
     toc = list(outline(reader.outline))
     removed = []
     if compress or remove_blank:
+        import pikepdf
         target = output / ("cleaned.pdf" if remove_blank else "compressed.pdf")
         with pikepdf.open(source) as pdf:
             if remove_blank:
@@ -58,22 +67,39 @@ def process(source, output, *, ocr=False, language="eng", compress=False, remove
     pages = [p for p in pages if p["page"] not in removed]
     data = {"pages": pages, "outline": toc, "inferred_headings": headings(pages),
             "removed_original_pages": removed, "output_to_original_page": [p["page"] for p in pages]}
+    if qc_summary is not None:
+        # Preserve the richer index; legacy text consumers still receive document.md/txt.
+        index=json.loads((output/"pages.json").read_text(encoding="utf-8"))
+        for p in pages:
+            index["pages"][p["page"]-1]["text"]=p["text"]
+        index["inferred_headings"]=data["inferred_headings"]
+        index["removed_original_pages"]=removed
+        index["output_to_original_page"]=data["output_to_original_page"]
+        data=index
     (output / "pages.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     (output / "document.md").write_text("\n\n".join(f'## PDF page {x["page"]}\n\n{x["text"]}' for x in pages), encoding="utf-8")
     (output / "document.txt").write_text("\n\n".join(f'PDF page {x["page"]}\n{x["text"]}' for x in pages), encoding="utf-8")
+
+    return qc_summary
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("output", type=Path)
-    p.add_argument("--ocr", action="store_true")
+    p.add_argument("--ocr", action="store_true",help="OCR with per-page QC and layout extraction")
+    p.add_argument("--legacy-ocr",action="store_true",help="Explicitly use old OCRmyPDF mode (no new QC)")
+    p.add_argument("--qc-config",type=Path);p.add_argument("--cache-dir",type=Path)
+    p.add_argument("--retry-dpi",type=int,default=400);p.add_argument("--jobs",type=int,default=4)
+    p.add_argument("--allow-qc-fail",action="store_true")
     p.add_argument("--language", default="eng")
     p.add_argument("--compress", action="store_true")
     p.add_argument("--remove-blank", action="store_true")
     a = p.parse_args(argv)
-    options = dict(ocr=a.ocr, language=a.language, compress=a.compress, remove_blank=a.remove_blank)
+    options = dict(ocr=a.ocr or a.legacy_ocr, language=a.language, compress=a.compress, remove_blank=a.remove_blank,
+                   legacy_ocr=a.legacy_ocr,cache_dir=a.cache_dir,qc_config=a.qc_config,retry_dpi=a.retry_dpi,jobs=a.jobs)
     if a.source.is_file():
-        process(a.source, a.output, **options)
+        result=process(a.source, a.output, **options)
+        if result and not result["qc_gate_passed"] and not a.allow_qc_fail:raise SystemExit(2)
     elif a.source.is_dir():
         sources = sorted(x for x in a.source.iterdir() if x.is_file() and x.suffix.lower()==".pdf")
         if not sources:
@@ -82,15 +108,16 @@ def main(argv=None):
         report = []
         for i, source in enumerate(sources, 1):
             try:
-                process(source, a.output / f"{i:04d}-{source.stem}", **options)
-                report.append({"file": source.name, "status": "ok"})
+                result=process(source, a.output / f"{i:04d}-{source.stem}", **options)
+                report.append({"file": source.name, "status": "qc_failed" if result and not result["qc_gate_passed"] else "ok"})
             except Exception as exc:
                 report.append({"file": source.name, "status": "error", "error": str(exc)})
         (a.output / "batch-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        if any(x["status"] == "error" for x in report):
-            raise SystemExit(1)
+        if any(x["status"] == "error" for x in report):raise SystemExit(1)
+        if not a.allow_qc_fail and any(x["status"]=="qc_failed" for x in report):raise SystemExit(2)
     else:
         p.error("Source not found")
 
 if __name__ == "__main__":
     main()
+

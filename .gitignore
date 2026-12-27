@@ -221,3 +221,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private OCR caches and generated fixtures
+.techdoc-ocr-cache/
+.ci-ocr-cache/
+qc-ci-*/
+private_qc*/
+private_*manifest.json
+private_*config.json
+
+# Generated source-linked manual evidence
+**/pages.json
+**/searchable.pdf
+**/drawing_tiles.pdf
+**/drawing_map.csv
+**/retrieval.jsonl
+**/critical_fields.*
+**/cell_evidence.jsonl
+**/table_records.*
+**/positions.csv
+**/evidence_summary.json
+**/qc_report.json
+**/qc_issues.csv
+**/classified/*.pdf

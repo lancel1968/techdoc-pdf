@@ -20,6 +20,10 @@ def self_test():
         assert data["output_to_original_page"] == [1]
         assert data["outline"][0]["page"] == 1
         assert (output / "compressed.pdf").is_file()
+        from techdoc_index import build
+        qc=build(source,root/"qc-smoke",ocr=False,use_cache=False)
+        assert qc["pages"]==1
+        assert (root/"qc-smoke"/"qc_report.json").is_file()
 
 def main():
     if "--self-test" in sys.argv:

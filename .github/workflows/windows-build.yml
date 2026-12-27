@@ -10,9 +10,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install . pytest pyinstaller
+      - run: python -m pip install '.[index]' pytest pyinstaller
       - run: python -m pytest
-      - run: python -m PyInstaller --noconfirm --onedir --name TechDocPDF --collect-all pikepdf --collect-all pypdf desktop.py
+      - run: python -m PyInstaller --noconfirm --onedir --name TechDocPDF --collect-all pikepdf --collect-all pypdf --collect-all pymupdf desktop.py
       - name: Smoke test packaged executable
         shell: pwsh
         run: |
