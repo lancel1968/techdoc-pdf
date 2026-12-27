@@ -94,7 +94,9 @@ The original PDF remains unchanged. The output includes:
 
 Classification uses image geometry and recognized headings, not a trained page classifier.
 Check the map and thumbnails, especially diagrams, photos, sparse pages and table-heavy pages.
-The image is retained even when OCR fails. OCR is not verified transcription. Do not infer
+Technical sheets default to 300 DPI and other pages to 220 DPI; override with
+`--technical-dpi` and `--dpi`. The table path removes long ruling lines from its
+temporary OCR raster while preserving the source graphic. The image is retained even when OCR fails. OCR is not verified transcription. Do not infer
 wire connections, electrical safety, part interchangeability or dimensions solely from OCR
 or generated descriptions. A table category is not structured row/column extraction.
 
