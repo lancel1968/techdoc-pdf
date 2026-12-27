@@ -250,15 +250,17 @@ main{max-width:1150px;margin:auto}h1{font-size:26px;margin:0 0 6px}p{color:#5360
 nav{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0}input{flex:1;min-width:190px}#results{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
 article{background:white;border:1px solid #dce4da;border-radius:12px;padding:15px;display:flex;gap:12px}article img{width:94px;object-fit:contain;align-self:flex-start;border:1px solid #eee}article div{min-width:0;overflow-wrap:anywhere}a{color:#16724a;font-weight:650}small{color:#77530c}article p{font-size:13px;white-space:pre-wrap;max-height:135px;overflow:auto}
 </style><main><h1>TechDoc PDF · 手册检索</h1><p>关键词、零件号、中文技术词扩展。点击原页核对，AI 描述及 OCR 均可能有误。</p>
-<nav><input id="q" placeholder="输入零件号、关键词，例如 emergency stop"><select id="type"><option value="">全部页面</option></select><label><input type="checkbox" id="expand" checked>中英技术词扩展</label></nav>
+<nav><input id="q" placeholder="输入零件号、关键词，例如 emergency stop"><select id="type"><option value="">全部页面</option></select><label><input type="checkbox" id="expand" checked>中英技术词扩展</label><label><input type="checkbox" id="candidate">OCR 易混字符候选</label></nav>
 <p id="count"></p><div id="results"></div><button id="more">查看更多</button></main>
-<script>const rows=__DATA__, aliases=__ALIASES__, labels=__LABELS__, pdf=__PDF__;const q=document.getElementById('q'),typ=document.getElementById('type'),expand=document.getElementById('expand'),results=document.getElementById('results');let limit=48;
+<script>const rows=__DATA__, aliases=__ALIASES__, labels=__LABELS__, pdf=__PDF__;const q=document.getElementById('q'),typ=document.getElementById('type'),expand=document.getElementById('expand'),candidate=document.getElementById('candidate'),results=document.getElementById('results');let limit=48;
 for(const [key,label] of Object.entries(labels)){const o=document.createElement('option');o.value=key;o.textContent=label;typ.append(o)}
 function node(tag,txt){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e}
-function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;return{r,score}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
+function idKey(v){return v.replace(/^[.:_\\/-]+|[.:_\\/-]+$/g,'').toUpperCase().replace(/[ILOSB]/g,c=>({I:'1',L:'1',O:'0',S:'5',B:'8'}[c]))}
+function idMatches(text,q){if(!/^[A-Z0-9][A-Z0-9:._\\/-]{2,39}$/i.test(q)||!/[0-9]/.test(q))return [];return [...new Set((text.match(/[A-Z0-9][A-Z0-9:._\\/-]{2,39}/gi)||[]).filter(v=>v.toLowerCase()!==q&&idKey(v)===idKey(q)))];}
+function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;const fuzzy=candidate.checked&&s&&score===0?idMatches(r.native+' '+r.ocr,s):[];return{r,score:score+(fuzzy.length ? 0.5 : 0),fuzzy}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
 results.replaceChildren();document.getElementById('count').textContent=matches.length+' 页匹配';document.getElementById('more').hidden=matches.length<=limit;
-for(const {r} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));let body=[r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
-for(const e of [q,typ,expand])e.addEventListener('input',()=>{limit=48;render()});document.getElementById('more').onclick=()=>{limit+=48;render()};render();</script></html>"""
+for(const {r,fuzzy} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));if(fuzzy.length)d.append(node('small',' · OCR候选（需核对原图） '+fuzzy.join(', ')));let body=[r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.concat(fuzzy.map(v=>v.toLowerCase())).filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
+for(const e of [q,typ,expand,candidate])e.addEventListener('input',()=>{limit=48;render()});document.getElementById('more').onclick=()=>{limit+=48;render()};render();</script></html>"""
     values={"__DATA__":payload,"__ALIASES__":aliases,"__LABELS__":labels,"__PDF__":json.dumps(pdf_name)}
     (out/"search.html").write_text(re.sub(r"__(?:DATA|ALIASES|LABELS|PDF)__",lambda m: values[m.group()],template),encoding="utf-8")
 
@@ -361,7 +363,18 @@ def build_embeddings(out,rows,model):
     np.savez_compressed(out/"embeddings.npz",vectors=np.asarray(vectors,dtype=np.float32),pages=np.asarray(page_numbers))
     save_json(out/"embedding_model.json",{"model_path":str(model_path)})
 
-def search(index_dir,query,*,kind=None,limit=10,semantic=False):
+def ocr_identifier_key(value):
+    """OCR-confusable glyphs are candidates only, never exact identifiers."""
+    return value.strip(".:-_/").upper().translate(str.maketrans({"I":"1","L":"1","O":"0","S":"5","B":"8"}))
+
+def identifier_candidates(text, query):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._/-]{2,39}",query) or not re.search(r"[0-9]",query):
+        return []
+    normalized=ocr_identifier_key(query)
+    return sorted({token for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9:._/-]{2,39}",text)
+                   if token.casefold()!=query.casefold() and ocr_identifier_key(token)==normalized})
+
+def search(index_dir,query,*,kind=None,limit=10,semantic=False,ocr_candidates=False):
     index_dir=Path(index_dir)
     rows=json.loads((index_dir/"pages.json").read_text(encoding="utf-8"))["pages"]
     q=query.strip().casefold()
@@ -385,12 +398,13 @@ def search(index_dir,query,*,kind=None,limit=10,semantic=False):
         vis=r.get("vision_description","")+" "+" ".join(r.get("vision_labels",[]))
         hits=[a for a in alternatives if a in text.casefold()]
         vh=[a for a in alternatives if a in vis.casefold()]
-        lex=3*len(hits)+len(vh)+(4 if q in hits else 0)
+        candidates=identifier_candidates(text,q) if ocr_candidates and not hits else []
+        lex=3*len(hits)+len(vh)+(4 if q in hits else 0)+(.5 if candidates else 0)
         if not lex and not semantic: continue
-        pos=min([text.casefold().find(a) for a in hits],default=0)
+        pos=min([text.casefold().find(a.casefold()) for a in hits+candidates],default=0)
         found.append({"page":r["page"],"type":r["type"],"score":lex+semantic_scores.get(r["page"],0),
-                      "matched_terms":hits,"vision_terms_unverified":vh,
-                      "snippet":text[max(0,pos-60):pos+220] if hits or semantic else vis[:220],
+                      "matched_terms":hits,"vision_terms_unverified":vh,"ocr_candidates_unverified":candidates,
+                      "snippet":text[max(0,pos-60):pos+220] if hits or candidates or semantic else vis[:220],
                       "semantic_similarity":semantic_scores.get(r["page"]),
                       "pdf":f"searchable.pdf#page={r['page']}","review":r["review"]})
     return sorted(found,key=lambda r:(-r["score"],r["page"]))[:limit]
@@ -406,14 +420,14 @@ def main(argv=None):
     b.add_argument("--semantic-model",type=Path,help="Existing local sentence-transformers model directory")
     s=sub.add_parser("search");s.add_argument("index",type=Path);s.add_argument("query")
     s.add_argument("--type",choices=KINDS);s.add_argument("--limit",type=int,default=10)
-    s.add_argument("--semantic",action="store_true")
+    s.add_argument("--semantic",action="store_true");s.add_argument("--ocr-candidates",action="store_true")
     m=sub.add_parser("merge");m.add_argument("index",type=Path);m.add_argument("processed",type=Path);m.add_argument("target",type=Path)
     a=p.parse_args(argv)
     if a.command=="build":
         print(json.dumps(build(a.source,a.output,language=a.language,dpi=a.dpi,technical_dpi=a.technical_dpi,jobs=a.jobs,
             ocr=not a.no_ocr,tesseract=a.tesseract,correction_file=a.overrides,vision_model=a.vision_model,
             semantic_model=a.semantic_model),ensure_ascii=False))
-    elif a.command=="search": print(json.dumps(search(a.index,a.query,kind=a.type,limit=a.limit,semantic=a.semantic),ensure_ascii=False,indent=2))
+    elif a.command=="search": print(json.dumps(search(a.index,a.query,kind=a.type,limit=a.limit,semantic=a.semantic,ocr_candidates=a.ocr_candidates),ensure_ascii=False,indent=2))
     else: merge(a.index,a.processed,a.target)
 
 if __name__=="__main__": main()
