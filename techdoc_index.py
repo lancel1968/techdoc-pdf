@@ -18,6 +18,7 @@ import tempfile
 import urllib.request
 
 import fitz
+import techdoc_qc as qc
 import numpy as np
 from PIL import Image, ImageFilter
 from scipy import ndimage
@@ -135,9 +136,12 @@ def remove_table_rules(image_path):
     return clean
 
 def ocr_one(task):
-    page_no, image_path, base, kind, language, exe, dpi = task
+    page_no, image_path, base, kind, language, exe, dpi, cache_dir, engine, psm_override = task
     try:
-        psm = 3 if kind=="text" else 11
+        psm = psm_override or (3 if kind=="text" else 11)
+        key=qc.cache_key(image_path,{"kind":kind,"dpi":dpi,"psm":psm,"language":language,"engine":engine,"preprocessing":"rules_v1" if kind=="table" else "none"}) if cache_dir else None
+        cached=qc.cache_load(cache_dir,key,base) if key else None
+        if cached is not None:return page_no,cached
         original_path=image_path
         if kind=="table": image_path=remove_table_rules(image_path)
         # Generate text-only PDF layer and word coordinates in one invocation.
@@ -159,10 +163,19 @@ def ocr_one(task):
                 except (ValueError,TypeError,KeyError,AttributeError): continue
         lines=collections.defaultdict(list)
         for word in words: lines[tuple(word["line"])].append(word["text"])
-        return page_no,{"ocr_text":"\n".join(" ".join(x) for x in lines.values()),
+        result={"ocr_text":"\n".join(" ".join(x) for x in lines.values()),
                         "ocr_words":words,"ocr_confidence":round(sum(x["confidence"] for x in words)/len(words),1) if words else None,
                         "ocr_status":"ok" if words else "no_text","ocr_psm":psm,
-                        "ocr_preprocessing":"rule_removal" if image_path!=original_path else "none"}
+                        "ocr_preprocessing":"rule_removal" if image_path!=original_path else "none","cache_hit":False}
+        if words:
+            try:
+                with fitz.open(str(base)+".pdf") as layer:
+                    result["layer_invalid"]=len(layer)!=1 or not layer[0].get_text().strip()
+            except Exception:result["layer_invalid"]=True
+        if key and not result.get("layer_invalid"):
+            try:qc.cache_save(cache_dir,key,base,result)
+            except OSError:result["cache_write_warning"]=True
+        return page_no,result
     except Exception as e:
         return page_no,{"ocr_status":"error","ocr_error":str(e)[:1000],"ocr_text":"","ocr_words":[]}
 
@@ -238,7 +251,7 @@ def merge(index_dir, processed_dir, target):
 def make_browser(out, rows, pdf_name):
     # File:// compatible: data embedded; no network, no external dependencies.
     data=[{"page":r["page"],"type":r["type"],"thumb":r["thumbnail"],
-           "review":r["review"],"native":r.get("native_text",""),"ocr":r.get("ocr_text",""),
+           "review":r["review"],"native":r.get("native_text",""),"ocr":r.get("ocr_text",""),"structured":r.get("structured_text",""),
            "vision":r.get("vision_description","")+" "+" ".join(r.get("vision_labels",[]))} for r in rows]
     payload=json.dumps(data,ensure_ascii=False).replace("<","\\u003c")
     aliases=json.dumps(ALIASES,ensure_ascii=False).replace("<","\\u003c")
@@ -257,96 +270,236 @@ for(const [key,label] of Object.entries(labels)){const o=document.createElement(
 function node(tag,txt){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e}
 function idKey(v){return v.replace(/^[.:_\\/-]+|[.:_\\/-]+$/g,'').toUpperCase().replace(/[ILOSB]/g,c=>({I:'1',L:'1',O:'0',S:'5',B:'8'}[c]))}
 function idMatches(text,q){if(!/^[A-Z0-9][A-Z0-9:._\\/-]{2,39}$/i.test(q)||!/[0-9]/.test(q))return [];return [...new Set((text.match(/[A-Z0-9][A-Z0-9:._\\/-]{2,39}/gi)||[]).filter(v=>v.toLowerCase()!==q&&idKey(v)===idKey(q)))];}
-function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;const fuzzy=candidate.checked&&s&&score===0?idMatches(r.native+' '+r.ocr,s):[];return{r,score:score+(fuzzy.length ? 0.5 : 0),fuzzy}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
+function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr+' '+r.structured).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;const fuzzy=candidate.checked&&s&&score===0?idMatches(r.native+' '+r.ocr,s):[];return{r,score:score+(fuzzy.length ? 0.5 : 0),fuzzy}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
 results.replaceChildren();document.getElementById('count').textContent=matches.length+' 页匹配';document.getElementById('more').hidden=matches.length<=limit;
 for(const {r,fuzzy} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));if(fuzzy.length)d.append(node('small',' · OCR候选（需核对原图） '+fuzzy.join(', ')));let body=[r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.concat(fuzzy.map(v=>v.toLowerCase())).filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
 for(const e of [q,typ,expand,candidate])e.addEventListener('input',()=>{limit=48;render()});document.getElementById('more').onclick=()=>{limit+=48;render()};render();</script></html>"""
     values={"__DATA__":payload,"__ALIASES__":aliases,"__LABELS__":labels,"__PDF__":json.dumps(pdf_name)}
     (out/"search.html").write_text(re.sub(r"__(?:DATA|ALIASES|LABELS|PDF)__",lambda m: values[m.group()],template),encoding="utf-8")
 
-def build(source, out, *, language="eng", dpi=220, technical_dpi=300, jobs=4, ocr=True, tesseract="tesseract",
-          correction_file=None, vision_model=None, semantic_model=None):
+def _native_words(page,rot):
+    transform=page.rotation_matrix * fitz.Matrix(1,1).prerotate(rot)
+    bounds=page.rect * fitz.Matrix(1,1).prerotate(rot)
+    words=[]
+    for x0,y0,x1,y1,text,b,l,n in page.get_text("words"):
+        b0=fitz.Rect(x0,y0,x1,y1)*transform
+        words.append({"text":text,"confidence":None,"box_px":[b0.x0-bounds.x0,b0.y0-bounds.y0,b0.width,b0.height],"line":[b,l]})
+    return words,[bounds.width,bounds.height]
+
+def _structured_text(layout):
+    blocks=["\n".join(x["text"] for x in b["lines"]) for b in layout.get("blocks",[])]
+    for t in layout.get("tables",[]):
+        for rr in t["rows"]:blocks.append(" | ".join(c["text"] for c in rr["cells"]))
+    return "\n".join(blocks)
+
+def _attempt_record(info,result,dpi):
+    return {"dpi":dpi,"status":info["status"],"issues":info["issues"],"metrics":info["metrics"],
+            "ocr_status":result.get("ocr_status"),"psm":result.get("ocr_psm"),"preprocessing":result.get("ocr_preprocessing"),
+            "cache_hit":result.get("cache_hit",False),"raw_text":result.get("ocr_text",""),
+            "protected_tokens":info["protected_tokens"]}
+
+def _set_selected(row,attempts,index,conflict=None):
+    result,info,base=attempts[index]
+    row.update(result)
+    row["ocr_dpi"]=row["attempts"][index]["dpi"]
+    row["selected_attempt"]=index+1
+    row["_layer_base"]=str(base) if base is not None else None
+    row["layout"]=info["layout"]
+    row["structured_text"]=_structured_text(info["layout"])
+    row["protected_tokens"]=info["protected_tokens"]
+    row["domain_terms"]=info["domain_terms"]
+    issues=list(info["issues"])
+    if conflict:issues.append(conflict)
+    row["qc"]={"status":"fail" if any(x["severity"]=="fail" for x in issues) else "review" if issues else "pass",
+               "issues":issues,"metrics":info["metrics"]}
+
+def _flag(row,flag):
+    row["qc"]["issues"].append(flag)
+    row["qc"]["status"]="fail" if any(x["severity"]=="fail" for x in row["qc"]["issues"]) else "review"
+
+def _save_searchable(source,target,rows):
+    with fitz.open(source) as searchable:
+        for row in rows:
+            page=searchable[row["page"]-1]
+            if row["rotation"]:page.set_rotation((page.rotation+row["rotation"])%360)
+            if row["ocr_status"]=="ok" and row.get("_layer_base") and not row.get("layer_invalid"):
+                if page.rotation:page.remove_rotation()
+                with fitz.open(row["_layer_base"]+".pdf") as layer:
+                    page.show_pdf_page(page.rect,layer,0,overlay=True)
+        searchable.save(target,garbage=3,deflate=True)
+
+def _verify_searchable(target,rows,config):
+    document_issues=[];bad=[]
+    with fitz.open(target) as pdf:
+        if len(pdf)!=len(rows):
+            document_issues.append(qc.issue("output_page_count_mismatch","fail","Output page count differs from source",expected=len(rows),actual=len(pdf),
+                                                     missing_pages=list(range(len(pdf)+1,len(rows)+1))))
+        for row in rows:
+            i=row["page"]
+            if i>len(pdf):
+                row["output_text_verified"]=False;bad.append((i,qc.issue("output_page_missing","fail","Original page missing from output")));continue
+            text=pdf[i-1].get_text()
+            if row.get("source_blank") or row["ocr_status"]=="disabled":
+                row["output_text_verified"]=None;continue
+            if not text.strip():
+                row["output_text_verified"]=False
+                bad.append((i,qc.issue("output_text_layer_empty","fail","Nonblank output page has no extractable text")));continue
+            # Check that recognized evidence is really in the delivered PDF layer (not just sidecar).
+            raw=row.get("ocr_text","")
+            tokens={t for t in re.findall(r"[A-Za-z0-9_:-]{3,}|[㐀-鿿]+",raw)}
+            delivered=re.sub(r"\s+","",text)
+            hits=sum(t in delivered for t in tokens)
+            missing=[token for token in config["pages"].get(str(i),{}).get("required_tokens",[]) if token in raw and token not in delivered]
+            if (len(tokens)>=5 and hits/len(tokens)<.45) or missing:
+                row["output_text_verified"]=False
+                bad.append((i,qc.issue("output_text_layer_incomplete","fail","Output layer missing recognized evidence",match_ratio=round(hits/max(1,len(tokens)),3),missing_reference_tokens=missing)))
+            else:row["output_text_verified"]=True
+    return document_issues,bad
+
+def build(source, out, *, language="eng", dpi=220, technical_dpi=300, retry_dpi=400, jobs=4, ocr=True, tesseract="tesseract",
+          correction_file=None, vision_model=None, semantic_model=None, cache_dir=None, use_cache=True, qc_config=None):
     source,out=Path(source),Path(out)
-    if not 120<=dpi<=400 or not 120<=technical_dpi<=400 or not 1<=jobs<=12: raise ValueError("DPI 120–400; jobs 1–12")
-    if ocr: check_tesseract(language,tesseract)
+    if not 120<=dpi<=500 or not 120<=technical_dpi<=500 or not max(dpi,technical_dpi)<retry_dpi<=600 or not 1<=jobs<=12:
+        raise ValueError("Initial DPI 120–500; retry DPI must be higher (up to 600); jobs 1–12")
+    config=qc.read_config(qc_config)
+    engine=None
+    if ocr:
+        check_tesseract(language,tesseract)
+        engine=qc.engine_signature(tesseract,language)
+    cache_dir=(Path(cache_dir) if cache_dir else out.parent/".techdoc-ocr-cache") if use_cache and ocr else None
     with fitz.open(source) as doc:
         if doc.needs_pass: raise ValueError("Encrypted PDF requires an unlocked copy")
         if not len(doc): raise ValueError("Empty document")
         corrections=overrides(correction_file,len(doc))
+        document_issues=[]
+        if config["expected_page_count"] is not None and len(doc)!=config["expected_page_count"]:
+            document_issues.append(qc.issue("source_page_count_mismatch","fail","Source page count differs from supplied reference; unavailable pages cannot be OCRed",
+                                            expected=config["expected_page_count"],actual=len(doc),missing_pages=list(range(len(doc)+1,config["expected_page_count"]+1))))
+        unavailable=sorted(int(i) for i in config["pages"] if int(i)>len(doc))
+        if unavailable:document_issues.append(qc.issue("reference_pages_missing","fail","Referenced source pages are unavailable",pages=unavailable))
         out.mkdir(parents=True,exist_ok=False)
         (out/"classified").mkdir()
         (out/"thumbs").mkdir()
-        rows=[]
+        rows=[];evidence={}
         with tempfile.TemporaryDirectory(prefix="techdoc-") as temp, concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            temp=Path(temp); futures=[]
-            # Render and OCR concurrently. Source PDF is never modified.
+            temp=Path(temp)
+            def submit(row,attempt,page_dpi,psm=None,render_kind=None):
+                i=row["page"];page=doc[i-1];rot=row["rotation"]
+                base=temp/f"{i:04d}-{attempt}";path=base.with_suffix(".png")
+                pix=page.get_pixmap(matrix=fitz.Matrix(page_dpi/72,page_dpi/72).prerotate(rot),colorspace=fitz.csGRAY)
+                pix.save(path)
+                kind=render_kind or row["type"]
+                future=pool.submit(ocr_one,(i,path,base,kind,language,tesseract,page_dpi,cache_dir,engine,psm))
+                return future,base,[pix.width,pix.height],page_dpi
+            def collect(row,task):
+                future,base,size,page_dpi=task
+                _,result=future.result()
+                result["ocr_image_size"]=size
+                info=qc.assess(row,result,row["source_geometry"],config,language)
+                row["attempts"].append(_attempt_record(info,result,page_dpi))
+                evidence[row["page"]].append((result,info,base))
+                return info
+            def choose(row):
+                attempts=evidence[row["page"]]
+                if len(attempts)==1:_set_selected(row,attempts,0)
+                else:
+                    index,conflict=qc.choose_attempt(attempts[0][1],attempts[1][1])
+                    _set_selected(row,attempts,index,conflict)
+            tasks={}
             for i,page in enumerate(doc,1):
                 native=page.get_text().strip()
                 im=raster(page)
                 kind,rot,reason,f=classify(im,native)
-                if i in corrections: kind,rot=corrections[i];reason="user override"
+                if i in corrections:kind,rot=corrections[i];reason="user override"
                 c=im.rotate(-rot,expand=True) if rot else im
+                # Higher-resolution source geometry, still independent from OCR output.
+                geom=qc.source_geometry(raster(page,1200,rot),detect_tables=kind!="electrical")
+                grids=geom["grids"]
+                if i not in corrections and kind!="electrical" and any(
+                    len(g["y_edges"])>=4 and g["bbox"][1]<.29 and (g["bbox"][2]-g["bbox"][0])*(g["bbox"][3]-g["bbox"][1])>.085 for g in grids):
+                    kind="table";reason="source ruled grid"
                 thumb=out/"thumbs"/f"{i:04d}.jpg";c.thumbnail((300,300));c.save(thumb,quality=82)
-                row={"page":i,"type":kind,"rotation":rot,"classification_reason":reason,
-                     "features":f,"thumbnail":f"thumbs/{i:04d}.jpg","native_text":native,
-                     "ocr_status":"disabled","review":True}
-                rows.append(row)
-                # OCR even if partial text exists on a scanned page; native digital pages are retained.
-                image_blocks=page.get_image_info()
-                scanned=any(fitz.Rect(x["bbox"]).get_area()>.4*page.rect.get_area() for x in image_blocks)
+                row={"page":i,"type":kind,"rotation":rot,"classification_reason":reason,"features":f,
+                     "source_geometry":geom,"source_blank":geom["blank_candidate"],"thumbnail":f"thumbs/{i:04d}.jpg","native_text":native,
+                     "ocr_status":"disabled","review":True,"attempts":[]}
+                rows.append(row);evidence[i]=[]
+                scanned=any(fitz.Rect(x["bbox"]).get_area()>.4*page.rect.get_area() for x in page.get_image_info())
                 if ocr and (scanned or len(native)<40):
-                    path=temp/f"{i:04d}.png"; base=temp/f"{i:04d}"
                     page_dpi=technical_dpi if kind in ("table","mechanical","electrical") else dpi
-                    pix=page.get_pixmap(matrix=fitz.Matrix(page_dpi/72,page_dpi/72).prerotate(rot),colorspace=fitz.csGRAY)
-                    row["ocr_dpi"]=page_dpi
-                    pix.save(path)
-                    row["ocr_image_size"]=[pix.width,pix.height]
-                    futures.append(pool.submit(ocr_one,(i,path,base,kind,language,tesseract,page_dpi)))
-                elif ocr: row["ocr_status"]="native"
+                    tasks[i]=submit(row,1,page_dpi)
+                else:
+                    nw,sz=_native_words(page,rot)
+                    result={"ocr_status":"native" if native else "disabled","ocr_words":nw,"ocr_image_size":sz,"ocr_text":"","cache_hit":False}
+                    # Keep embedded text separate; geometry can still be validated.
+                    info=qc.assess(row,result,geom,config,language)
+                    row["attempts"].append(_attempt_record(info,result,None));evidence[i].append((result,info,None));choose(row)
                 if vision_model and kind!="text":
                     path=temp/f"vision-{i:04d}.jpg"
                     raster(page,1800,rot).save(path,quality=91)
-                    try: row.update(local_vision(path,vision_model))
-                    except Exception as e: row.update(vision_status="error",vision_error=str(e)[:500])
-                if i%25==0: print(f"Analyzed {i}/{len(doc)}",flush=True)
-            for future in concurrent.futures.as_completed(futures):
-                i,result=future.result();row=rows[i-1];row.update(result)
-                # Refine candidates using recognized titles, retaining the OCR strategy actually used.
-                if i not in corrections and row["type"] in ("illustrated","mechanical","text"):
-                    t=result.get("ocr_text","")
-                    f=row["features"]
-                    if re.search(r"spare\s*parts|parts\s*list|零件|备件",t,re.I) and f["largest_component"]>.007:
+                    try:row.update(local_vision(path,vision_model))
+                    except Exception as e:row.update(vision_status="error",vision_error=str(e)[:500])
+                if i%25==0:print(f"Analyzed {i}/{len(doc)}",flush=True)
+            retries={}
+            for i,task in tasks.items():
+                row=rows[i-1];info=collect(row,task)
+                if info["status"]=="fail" and ocr:
+                    render_kind="table" if row["source_geometry"]["grids"] and row["type"]!="electrical" else row["type"]
+                    psm=11 if row["type"]!="text" or info["layout"]["gutter"] is not None else 3
+                    retries[i]=submit(row,2,retry_dpi,psm,render_kind)
+                else:choose(row)
+            print(f"QC retry pages: {len(retries)}",flush=True)
+            for i,task in retries.items():collect(rows[i-1],task);choose(rows[i-1])
+            # A native-only page can fail reference checks; retry with OCR also.
+            native_retries={}
+            for row in rows:
+                if ocr and row["qc"]["status"]=="fail" and row["page"] not in tasks and len(row["attempts"])==1:
+                    native_retries[row["page"]]=submit(row,2,retry_dpi,11 if row["type"]!="text" else 3)
+            for i,task in native_retries.items():collect(rows[i-1],task);choose(rows[i-1])
+            # Reclassify spare-parts graphics only after structured table detection.
+            for row in rows:
+                i=row["page"]
+                if i not in corrections and row["type"] in ("illustrated","mechanical","text") and not row["layout"]["tables"]:
+                    if re.search(r"spare\s*parts|parts\s*list|零件|备件",row.get("ocr_text",""),re.I) and row["features"]["largest_component"]>.007:
                         row["type"]="mechanical";row["classification_reason"]="parts heading and drawing"
-            # Copy original document as a whole (bookmarks remain); use a text-only PDF layer.
-            with fitz.open(source) as searchable:
-                for row in rows:
-                    page=searchable[row["page"]-1]
-                    if row["rotation"]:
-                        page.set_rotation((page.rotation+row["rotation"])%360)
-                    if row["ocr_status"]=="ok":
-                        # Convert PDF /Rotate to equivalent content transform before overlay.
-                        if page.rotation: page.remove_rotation()
-                        with fitz.open(temp/f'{row["page"]:04d}.pdf') as layer:
-                            page.show_pdf_page(page.rect,layer,0,overlay=True)
-                    row["review"]=row["type"]!="text" or row["ocr_status"] in ("error","no_text") or (
-                        row.get("ocr_confidence") is not None and row["ocr_confidence"]<75)
-                searchable.save(out/"searchable.pdf",garbage=3,deflate=True)
-                # The split PDFs preserve original visual resolution and use corrected orientation.
-                split(doc,rows,out/"classified")
-            digest=hashlib.sha256()
-            with source.open("rb") as stream:
-                for block in iter(lambda:stream.read(1024*1024),b""): digest.update(block)
-            save_json(out/"pages.json",{"source":source.name,"source_sha256":digest.hexdigest(),
-                                       "page_count":len(rows),"language":language,"outline":doc.get_toc(),"pages":rows})
+            target=out/"searchable.pdf"
+            _save_searchable(source,target,rows)
+            final_document,bad=_verify_searchable(target,rows,config)
+            # If assembly exposed a missed page, make one higher-DPI attempt if not already retried.
+            late={}
+            if ocr:
+                for i,flag in bad:
+                    row=rows[i-1]
+                    if len(row["attempts"])==1:
+                        row["attempts"][0]["issues"].append(flag)
+                        row["attempts"][0]["status"]="fail"
+                        evidence[i][0][1]["issues"].append(flag);evidence[i][0][1]["status"]="fail"
+                        late[i]=submit(row,2,retry_dpi,11 if row["type"]!="text" else 3)
+            if late:
+                for i,task in late.items():collect(rows[i-1],task);choose(rows[i-1])
+                candidate=out/"searchable-retry.pdf";_save_searchable(source,candidate,rows);os.replace(candidate,target)
+                final_document,bad=_verify_searchable(target,rows,config)
+            document_issues.extend(final_document)
+            for i,flag in bad:_flag(rows[i-1],flag)
+            for row in rows:
+                row["review"]=row["type"]!="text" or row["qc"]["status"]!="pass"
+                row.pop("_layer_base",None)
+            split(doc,rows,out/"classified")
+            digest=qc.sha256_file(source)
+            save_json(out/"pages.json",{"source":source.name,"source_sha256":digest,"page_count":len(rows),"language":language,"outline":doc.get_toc(),"pages":rows})
             with (out/"page_map.csv").open("w",encoding="utf-8-sig",newline="") as fp:
-                keys=["page","type","rotation","split_file","split_page","ocr_status","ocr_confidence","classification_reason","review"]
-                w=csv.DictWriter(fp,fieldnames=keys,extrasaction="ignore");w.writeheader();w.writerows(rows)
+                keys=["page","type","rotation","split_file","split_page","ocr_status","ocr_confidence","classification_reason","review","qc_status"]
+                writer=csv.DictWriter(fp,fieldnames=keys,extrasaction="ignore");writer.writeheader()
+                writer.writerows([{**r,"qc_status":r["qc"]["status"]} for r in rows])
+            report=qc.write_reports(out,rows,document_issues)
             make_browser(out,rows,"searchable.pdf")
-            if semantic_model: build_embeddings(out,rows,semantic_model)
+            if semantic_model:build_embeddings(out,rows,semantic_model)
             summary={"pages":len(rows),"types":dict(collections.Counter(r["type"] for r in rows)),
                      "ocr":dict(collections.Counter(r["ocr_status"] for r in rows)),
                      "review":sum(r["review"] for r in rows),
-                     "vision":dict(collections.Counter(r.get("vision_status","disabled") for r in rows))}
+                     "vision":dict(collections.Counter(r.get("vision_status","disabled") for r in rows)),
+                     "qc":report["counts"],"qc_failed_pages":report["failed_pages"],"qc_retried_pages":report["retried_pages"],
+                     "qc_gate_passed":not report["failed_pages"] and not any(x["severity"]=="fail" for x in document_issues),
+                     "cache_hits":sum(a.get("cache_hit",False) for r in rows for a in r["attempts"])}
             save_json(out/"summary.json",summary);return summary
 
 def build_embeddings(out,rows,model):
@@ -394,7 +547,7 @@ def search(index_dir,query,*,kind=None,limit=10,semantic=False,ocr_candidates=Fa
     found=[]
     for r in rows:
         if kind and r["type"]!=kind: continue
-        text=r["native_text"]+"\n"+r.get("ocr_text","")
+        text=r["native_text"]+"\n"+r.get("ocr_text","")+"\n"+r.get("structured_text","")
         vis=r.get("vision_description","")+" "+" ".join(r.get("vision_labels",[]))
         hits=[a for a in alternatives if a in text.casefold()]
         vh=[a for a in alternatives if a in vis.casefold()]
@@ -414,19 +567,24 @@ def main(argv=None):
     sub=p.add_subparsers(dest="command",required=True)
     b=sub.add_parser("build");b.add_argument("source",type=Path);b.add_argument("output",type=Path)
     b.add_argument("--language",default="eng");b.add_argument("--dpi",type=int,default=220)
-    b.add_argument("--technical-dpi",type=int,default=300);b.add_argument("--jobs",type=int,default=4);b.add_argument("--no-ocr",action="store_true")
+    b.add_argument("--technical-dpi",type=int,default=300);b.add_argument("--retry-dpi",type=int,default=400);b.add_argument("--jobs",type=int,default=4);b.add_argument("--no-ocr",action="store_true")
     b.add_argument("--tesseract",default="tesseract");b.add_argument("--overrides",type=Path)
     b.add_argument("--vision-model",help="Opt-in: installed local Ollama vision model")
     b.add_argument("--semantic-model",type=Path,help="Existing local sentence-transformers model directory")
+    b.add_argument("--cache-dir",type=Path);b.add_argument("--no-cache",action="store_true")
+    b.add_argument("--qc-config",type=Path,help="Local domain terms, protected regex, page count and reference tokens")
+    b.add_argument("--allow-qc-fail",action="store_true",help="Keep a successful CLI exit even if reported QC fails")
     s=sub.add_parser("search");s.add_argument("index",type=Path);s.add_argument("query")
     s.add_argument("--type",choices=KINDS);s.add_argument("--limit",type=int,default=10)
     s.add_argument("--semantic",action="store_true");s.add_argument("--ocr-candidates",action="store_true")
     m=sub.add_parser("merge");m.add_argument("index",type=Path);m.add_argument("processed",type=Path);m.add_argument("target",type=Path)
     a=p.parse_args(argv)
     if a.command=="build":
-        print(json.dumps(build(a.source,a.output,language=a.language,dpi=a.dpi,technical_dpi=a.technical_dpi,jobs=a.jobs,
+        result=build(a.source,a.output,language=a.language,dpi=a.dpi,technical_dpi=a.technical_dpi,retry_dpi=a.retry_dpi,jobs=a.jobs,
             ocr=not a.no_ocr,tesseract=a.tesseract,correction_file=a.overrides,vision_model=a.vision_model,
-            semantic_model=a.semantic_model),ensure_ascii=False))
+            semantic_model=a.semantic_model,cache_dir=a.cache_dir,use_cache=not a.no_cache,qc_config=a.qc_config)
+        print(json.dumps(result,ensure_ascii=False))
+        if not a.allow_qc_fail and not result["qc_gate_passed"]:raise SystemExit(2)
     elif a.command=="search": print(json.dumps(search(a.index,a.query,kind=a.type,limit=a.limit,semantic=a.semantic,ocr_candidates=a.ocr_candidates),ensure_ascii=False,indent=2))
     else: merge(a.index,a.processed,a.target)
 
