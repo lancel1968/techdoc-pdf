@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 import fitz
+from PIL import Image, ImageDraw
 import techdoc_index as ti
 
 class IndexTests(unittest.TestCase):
@@ -39,6 +40,22 @@ class IndexTests(unittest.TestCase):
                 self.assertEqual(len(doc.get_toc()),2)
             with self.assertRaises(FileExistsError):
                 ti.merge(p/"index",p/"index"/"classified",p/"merged.pdf")
+
+    def test_table_ruling_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"table.png"
+            im=Image.new("L",(1000,700),255)
+            draw=ImageDraw.Draw(im)
+            draw.line((100,100,900,100), fill=0,width=3)
+            draw.line((100,100,100,550), fill=0,width=3)
+            draw.rectangle((200,200,210,210),fill=0)
+            im.save(p)
+            clean=ti.remove_table_rules(p)
+            with Image.open(clean) as result, Image.open(p) as original:
+                self.assertEqual(result.getpixel((400,100)),255)
+                self.assertEqual(result.getpixel((100,400)),255)
+                self.assertEqual(result.getpixel((205,205)),0)
+                self.assertEqual(original.getpixel((400,100)),0)
 
     @unittest.skipUnless(shutil.which("tesseract"),"Install Tesseract")
     def test_scanned_overlay(self):
