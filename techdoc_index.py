@@ -415,7 +415,7 @@ def build(source, out, *, language="eng", dpi=220, technical_dpi=300, retry_dpi=
                 # Higher-resolution source geometry, still independent from OCR output.
                 geom=qc.source_geometry(raster(page,1200,rot),detect_tables=kind!="electrical")
                 grids=geom["grids"]
-                if i not in corrections and kind!="electrical" and any(
+                if i not in corrections and kind!="electrical" and not (kind=="review" and f["dense"]>.12) and any(
                     len(g["y_edges"])>=4 and g["bbox"][1]<.29 and (g["bbox"][2]-g["bbox"][0])*(g["bbox"][3]-g["bbox"][1])>.085 for g in grids):
                     kind="table";reason="source ruled grid"
                 thumb=out/"thumbs"/f"{i:04d}.jpg";c.thumbnail((300,300));c.save(thumb,quality=82)
