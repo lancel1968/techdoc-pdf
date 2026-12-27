@@ -81,6 +81,8 @@ techdoc-index search new-index "急停" --type electrical
 ```
 
 Open `new-index/search.html` in a browser for offline search with thumbnail and page links.
+Optional OCR-confusable identifier candidates (e.g. I/1 and O/0) can be enabled via the checkbox
+or `--ocr-candidates` in CLI search. Candidates are explicitly unverified and ranked below exact hits.
 The original PDF remains unchanged. The output includes:
 
 - `searchable.pdf`: original visual content with a text-only OCR layer, in original page order;
