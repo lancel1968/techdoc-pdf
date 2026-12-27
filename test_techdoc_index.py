@@ -41,6 +41,11 @@ class IndexTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 ti.merge(p/"index",p/"index"/"classified",p/"merged.pdf")
 
+    def test_ocr_identifier_candidates(self):
+        self.assertEqual(ti.identifier_candidates("terminal -K21:Al", "K21:A1"),["K21:Al"])
+        self.assertEqual(ti.identifier_candidates("terminal K21:A2","K21:A1"),[])
+        self.assertEqual(ti.identifier_candidates("SAFETY","safety"),[])
+
     def test_table_ruling_removal(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"table.png"
