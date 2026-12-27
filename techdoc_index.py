@@ -83,7 +83,8 @@ def classify(im, text=""):
     # Reorient on a strong asymmetric edge; the user can override any rotation.
     edge = f["edge_right"]
     left = f["edge_left"]
-    if h>w and edge>.09 and edge>f["edge_top"]*1.25 and edge>f["edge_bottom"]*.60:
+    if h>w and ((edge>.09 and edge>f["edge_top"]*1.25 and edge>f["edge_bottom"]*.60) or
+                 (edge>.095 and edge>left*1.1 and f["edge_top"]<.18 and edge>.45*f["edge_bottom"])):
         return "electrical",90,"side title block",f
     if h>w and left>.09 and left>edge*2.1 and left>f["edge_top"]*1.45:
         # A numbered margin / binding can also be dense: do not rotate automatically.
@@ -99,7 +100,7 @@ def classify(im, text=""):
     # A table underneath a drawing is treated as a mechanical diagram.
     if ruled and f["bottom_horizontal"]>f["top_horizontal"]*2 and f["top_component"]>.007:
         return "mechanical",0,"drawing above ruled table",f
-    if ruled and f["horizontal_lines"]>.017 and (f["top_horizontal"]>.01 or f["largest_component"]<.035):
+    if ruled and f["horizontal_lines"]>.013 and f["dense"]<.035 and (f["top_horizontal"]>.009 or f["largest_component"]<.035):
         return "table",0,"ruled rows/columns",f
     if parts and f["largest_component"]>.006:
         return "mechanical",0,"parts title and graphic",f
@@ -120,10 +121,25 @@ def check_tesseract(language, executable):
     if missing:
         raise RuntimeError("Missing Tesseract languages: "+", ".join(sorted(missing)))
 
+def remove_table_rules(image_path):
+    """Remove long ruled lines on a temporary OCR raster, never on the source PDF."""
+    with Image.open(image_path) as im:
+        a=np.asarray(im.convert("L")).copy()
+    m=a<160;h,w=m.shape
+    sx=max(25,w//18);sy=max(25,h//26)
+    hor=ndimage.maximum_filter1d(ndimage.minimum_filter1d(m,sx,axis=1),sx,axis=1)
+    ver=ndimage.maximum_filter1d(ndimage.minimum_filter1d(m,sy,axis=0),sy,axis=0)
+    a[ndimage.binary_dilation(hor|ver,iterations=1)]=255
+    clean=image_path.with_name(image_path.stem+"-rules.png")
+    Image.fromarray(a).save(clean)
+    return clean
+
 def ocr_one(task):
     page_no, image_path, base, kind, language, exe, dpi = task
     try:
-        psm = 3 if kind=="text" else 6 if kind=="table" else 11
+        psm = 3 if kind=="text" else 11
+        original_path=image_path
+        if kind=="table": image_path=remove_table_rules(image_path)
         # Generate text-only PDF layer and word coordinates in one invocation.
         env = dict(os.environ, OMP_THREAD_LIMIT="1")
         cmd = [exe,str(image_path),str(base),"--dpi",str(dpi),"-l",language,
@@ -145,7 +161,8 @@ def ocr_one(task):
         for word in words: lines[tuple(word["line"])].append(word["text"])
         return page_no,{"ocr_text":"\n".join(" ".join(x) for x in lines.values()),
                         "ocr_words":words,"ocr_confidence":round(sum(x["confidence"] for x in words)/len(words),1) if words else None,
-                        "ocr_status":"ok" if words else "no_text","ocr_psm":psm}
+                        "ocr_status":"ok" if words else "no_text","ocr_psm":psm,
+                        "ocr_preprocessing":"rule_removal" if image_path!=original_path else "none"}
     except Exception as e:
         return page_no,{"ocr_status":"error","ocr_error":str(e)[:1000],"ocr_text":"","ocr_words":[]}
 
@@ -240,14 +257,15 @@ for(const [key,label] of Object.entries(labels)){const o=document.createElement(
 function node(tag,txt){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e}
 function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;return{r,score}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
 results.replaceChildren();document.getElementById('count').textContent=matches.length+' 页匹配';document.getElementById('more').hidden=matches.length<=limit;
-for(const {r} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));let body=r.ocr||r.native||r.vision||'无可提取文字';let ii=terms.filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
+for(const {r} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));let body=[r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
 for(const e of [q,typ,expand])e.addEventListener('input',()=>{limit=48;render()});document.getElementById('more').onclick=()=>{limit+=48;render()};render();</script></html>"""
-    (out/"search.html").write_text(template.replace("__DATA__",payload).replace("__ALIASES__",aliases).replace("__LABELS__",labels).replace("__PDF__",json.dumps(pdf_name)),encoding="utf-8")
+    values={"__DATA__":payload,"__ALIASES__":aliases,"__LABELS__":labels,"__PDF__":json.dumps(pdf_name)}
+    (out/"search.html").write_text(re.sub(r"__(?:DATA|ALIASES|LABELS|PDF)__",lambda m: values[m.group()],template),encoding="utf-8")
 
-def build(source, out, *, language="eng", dpi=220, jobs=4, ocr=True, tesseract="tesseract",
+def build(source, out, *, language="eng", dpi=220, technical_dpi=300, jobs=4, ocr=True, tesseract="tesseract",
           correction_file=None, vision_model=None, semantic_model=None):
     source,out=Path(source),Path(out)
-    if not 120<=dpi<=400 or not 1<=jobs<=12: raise ValueError("DPI 120–400; jobs 1–12")
+    if not 120<=dpi<=400 or not 120<=technical_dpi<=400 or not 1<=jobs<=12: raise ValueError("DPI 120–400; jobs 1–12")
     if ocr: check_tesseract(language,tesseract)
     with fitz.open(source) as doc:
         if doc.needs_pass: raise ValueError("Encrypted PDF requires an unlocked copy")
@@ -276,10 +294,12 @@ def build(source, out, *, language="eng", dpi=220, jobs=4, ocr=True, tesseract="
                 scanned=any(fitz.Rect(x["bbox"]).get_area()>.4*page.rect.get_area() for x in image_blocks)
                 if ocr and (scanned or len(native)<40):
                     path=temp/f"{i:04d}.png"; base=temp/f"{i:04d}"
-                    pix=page.get_pixmap(matrix=fitz.Matrix(dpi/72,dpi/72).prerotate(rot),colorspace=fitz.csGRAY)
+                    page_dpi=technical_dpi if kind in ("table","mechanical","electrical") else dpi
+                    pix=page.get_pixmap(matrix=fitz.Matrix(page_dpi/72,page_dpi/72).prerotate(rot),colorspace=fitz.csGRAY)
+                    row["ocr_dpi"]=page_dpi
                     pix.save(path)
                     row["ocr_image_size"]=[pix.width,pix.height]
-                    futures.append(pool.submit(ocr_one,(i,path,base,kind,language,tesseract,dpi)))
+                    futures.append(pool.submit(ocr_one,(i,path,base,kind,language,tesseract,page_dpi)))
                 elif ocr: row["ocr_status"]="native"
                 if vision_model and kind!="text":
                     path=temp/f"vision-{i:04d}.jpg"
@@ -380,7 +400,7 @@ def main(argv=None):
     sub=p.add_subparsers(dest="command",required=True)
     b=sub.add_parser("build");b.add_argument("source",type=Path);b.add_argument("output",type=Path)
     b.add_argument("--language",default="eng");b.add_argument("--dpi",type=int,default=220)
-    b.add_argument("--jobs",type=int,default=4);b.add_argument("--no-ocr",action="store_true")
+    b.add_argument("--technical-dpi",type=int,default=300);b.add_argument("--jobs",type=int,default=4);b.add_argument("--no-ocr",action="store_true")
     b.add_argument("--tesseract",default="tesseract");b.add_argument("--overrides",type=Path)
     b.add_argument("--vision-model",help="Opt-in: installed local Ollama vision model")
     b.add_argument("--semantic-model",type=Path,help="Existing local sentence-transformers model directory")
@@ -390,7 +410,7 @@ def main(argv=None):
     m=sub.add_parser("merge");m.add_argument("index",type=Path);m.add_argument("processed",type=Path);m.add_argument("target",type=Path)
     a=p.parse_args(argv)
     if a.command=="build":
-        print(json.dumps(build(a.source,a.output,language=a.language,dpi=a.dpi,jobs=a.jobs,
+        print(json.dumps(build(a.source,a.output,language=a.language,dpi=a.dpi,technical_dpi=a.technical_dpi,jobs=a.jobs,
             ocr=not a.no_ocr,tesseract=a.tesseract,correction_file=a.overrides,vision_model=a.vision_model,
             semantic_model=a.semantic_model),ensure_ascii=False))
     elif a.command=="search": print(json.dumps(search(a.index,a.query,kind=a.type,limit=a.limit,semantic=a.semantic),ensure_ascii=False,indent=2))
