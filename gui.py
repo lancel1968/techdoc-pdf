@@ -95,7 +95,7 @@ def main():
         def worker():
             try:
                 from techdoc_index import build
-                result=build(Path(src),Path(dst),language=lang,vision_model=vis or None,semantic_model=sem or None)
+                result=build(Path(src),Path(dst),language=lang,with_evidence=True,vision_model=vis or None,semantic_model=sem or None)
                 results.put((0 if result["qc_gate_passed"] else 2,str(Path(dst)/"search.html")))
             except Exception as exc:
                 results.put((1,str(exc)))

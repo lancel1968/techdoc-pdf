@@ -218,4 +218,74 @@ class PipelineTests(unittest.TestCase):
             self.assertIn(2,result["qc_retried_pages"])
             with fitz.open(p/"out"/"searchable.pdf") as d:self.assertIn("87654321",d[1].get_text())
 
+class EvidenceTests(unittest.TestCase):
+    def test_clean_view_preserves_evidence(self):
+        import techdoc_evidence as ev
+        raw = r'维 护 $0.2-0.25\text{ mm}$ $3\times230V$ 锁定在位置“ ”'
+        self.assertIn('维护',ev.clean(raw))
+        self.assertIn('0.2-0.25 mm',ev.clean(raw))
+        self.assertIn('3×230V',ev.clean(raw))
+        self.assertIn('“ ”',ev.clean(raw))
+        result = dict(ocr_text=raw,ocr_words=[],ocr_status='ok')
+        q = qc.assess(dict(type='text',page=1),result,{},qc.read_config(),'chi_sim+eng')
+        self.assertTrue({'empty_state_value','math_markup_residue'} <= {i['code'] for i in q['issues']})
+        self.assertEqual(raw,result['ocr_text'])
+
+    def test_lockout_disagreement_never_corrected(self):
+        raw='locked in position "0" 锁定 在 位 置 "9“'
+        config=qc.read_config()
+        config["pages"]={"1":{"source_notes":["Check source timing"]}}
+        raw_result=dict(ocr_text=raw,ocr_status='ok',ocr_words=[])
+        info=qc.assess(dict(type='text',page=1),raw_result,{},config,'eng+chi_sim')
+        self.assertEqual(info['status'],'fail')
+        self.assertTrue({'switch_position_conflict','source_review_required'} <= {i['code'] for i in info['issues']})
+        self.assertEqual(raw_result['ocr_text'],raw)
+
+    def test_callout_alignment(self):
+        import techdoc_evidence as ev
+        ws=[word('Screen',.1,.37),word('Pos.',.42,.37),word('1:',.55,.37),word('信息显示区',.65,.37)]
+        row=list(ev.positions(ws,[1000,1000]))[0]
+        self.assertEqual((row['left'],row['position'],row['right']),('Screen','1:','信息显示区'))
+        self.assertEqual(ti.identifier_candidates('9876543D00100','9876543000100'),['9876543D00100'])
+
+    def test_partial_rules(self):
+        import techdoc_evidence as ev
+        im=Image.new('L',(1000,1000),255)
+        draw=ImageDraw.Draw(im)
+        gs=[]
+        for x in [60,500]:
+            edges=[x,x+130,x+260,x+390]
+            for k in edges:draw.line((k,200,k,800),0,2)
+            for y in [200,250,800]:draw.line((x,y,x+390,y),0,2)
+            for y in [360,480,600]:draw.line((x+260,y,x+390,y),0,2)
+            gs.append({'x_edges':[z/1000 for z in edges],'y_edges':[.2,.25,.8]})
+        panels=ev.table_geometry({'source_geometry':{'grids':gs}},im)
+        self.assertEqual([[len(v)-1 for v in t['cuts']] for t in panels],[[2,2,5],[2,2,5]])
+        tables=[]
+        for p in panels:
+            table=[]
+            for i,cuts in enumerate(p['cuts']):
+                table.append([dict(bbox=[0,a,1,b],text=['Alarm','Cause','Remedy'][i] if j==0 else 'entry')
+                              for j,(a,b) in enumerate(zip(cuts,cuts[1:]))])
+            tables.append(table)
+        rec=list(ev.table_records(tables))
+        self.assertEqual(len(rec),2)
+        self.assertEqual([len(c) for c in rec[0]['columns']],[1,1,4])
+        self.assertIn('multiple_subcells',rec[0]['flags'])
+
+    def test_drawing_links(self):
+        import techdoc_evidence as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            with fitz.open() as d:
+                page=d.new_page()
+                page.insert_text((40,60),'RELAY XY99')
+                d.save(p/'source.pdf')
+            with fitz.open(p/'source.pdf') as d:
+                refs=ev.tiles(d,p/'tiles.pdf',[dict(page=1,type='electrical')])
+                self.assertEqual(len(refs[1]),5)
+            with fitz.open(p/'tiles.pdf') as d:
+                self.assertIn('XY99',d[0].get_text())
+                self.assertEqual(len(d),5)
+
 if __name__=="__main__":unittest.main()

@@ -22,6 +22,7 @@ PROTECTED = {
     "identifier": r"(?<![\w])(?:[A-Z0-9]+(?:[-_:./][A-Z0-9]+)+|[A-Z]*\d[A-Z0-9]*[A-Z][A-Z0-9]*|\d{6,})(?![\w])",
     "range": r"(?<!\w)(?:\d+(?:[.,]\d+)?|[A-F0-9])\s*[-−–—~～…至]\s*(?:\d+(?:[.,]\d+)?|[A-F0-9])(?!\w)",
     "unit": r"(?<!\w)[<>≤≥±+−-]?\d+(?:[.,]\d+)?\s*(?:°\s*[CF]|℃|℉|kWh|kW|kg|mm|cm|m³|m3|m/s|rpm|Hz|MPa|kPa|bar|psi|ms|mm²|A|V|W|N|%|％|s|h)(?![A-Za-z])",
+    "engineering": r"[Øø⌀Φφ±≤≥°×℃℉]",
     "state_code": r"(?<!\w)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?!\w)",
 }
 DEFAULT_TERMS = ("emergency stop","safety relay","drive belt","spare parts","part no",
@@ -46,6 +47,8 @@ def read_config(path=None):
     for k,v in pages.items():
         if not str(k).isdigit() or int(k)<1 or not isinstance(v,dict) or not isinstance(v.get("required_tokens",[]),list) or not all(isinstance(t,str) and t for t in v.get("required_tokens",[])):
             raise ValueError("pages entries require positive page numbers and required_tokens strings")
+        if "source_notes" in v and (not isinstance(v["source_notes"],list) or not all(isinstance(n,str) and n.strip() for n in v["source_notes"])):
+            raise ValueError("source_notes must be a list of nonempty strings")
     count=data.get("expected_page_count")
     if count is not None and (not isinstance(count,int) or count<1): raise ValueError("expected_page_count must be a positive integer")
     return {"terms":list(dict.fromkeys([*DEFAULT_TERMS,*terms])),
@@ -357,6 +360,8 @@ def layout_words(words,size,geometry,patterns=None,*,allow_gutter=True,use_grids
             if not p:continue
             if p["status"] in ("missing","mismatch"):
                 warnings.append(issue("part_number_"+p["status"],"fail","Part number columns disagree or are empty; original text retained",grid=t["left_grid"],row=row["left_row"],left=p["left_part_number_raw"],right=p["right_part_number_raw"]))
+            if not p["left_description_raw"].strip() or not p["right_description_raw"].strip():
+                warnings.append(issue("part_description_empty","warning","Verify missing description or merged cell",grid=t["left_grid"],row=row["left_row"]))
             if p["position_status"]!="match":
                 warnings.append(issue("part_position_"+p["position_status"],"fail","Position values not confirmed; no row shift inferred",grid=t["left_grid"],row=row["left_row"]))
     # Keep unmatched grid text in cells, and ambiguous/crossing words explicitly in grid records.
@@ -407,8 +412,22 @@ def assess(row,result,geometry,config,language):
             missing=[b for b in geometry["text_bands"] if b["components"]>=14 and not observed[(b["y"],b["x"])]]
             if missing:issues.append(issue("source_text_band_uncovered","fail","Source contains text-like marks in regions without OCR words; verify graphics/false positives",bands=missing))
         if len(words)>20:
-            junk=sum(not re.search(r"[\w\u3400-\u9fff]",w["text"]) or (len(w["text"])==1 and w["text"] not in "0123456789aAIxX") for w in words)
+            junk=sum(not re.search(r"[\w\u3400-\u9fff]",w["text"]) or (len(w["text"])==1 and not re.search(r"[\u3400-\u9fff]",w["text"]) and w["text"] not in "0123456789aAIxX") for w in words)
             if junk/len(words)>.42:issues.append(issue("abnormal_symbol_density","fail","High isolated-symbol density",ratio=round(junk/len(words),3)))
+    compact = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])','',text)
+    for m in list(re.finditer(r'(?:位置|position|开关|锁定在)\s*[:：]?\s*["“‘「\x27]\s*["”’」\x27](?!\s*\d)',compact,re.I))[:20]:
+        issues.append(issue("empty_state_value","fail","Missing quoted switch position. Verify image without inferring a value.",raw=m.group()))
+    values = re.findall(r'(?:位置|position)\s*[:：]?\s*["“‘「\x27]\s*([0-9OIl])\s*["“”’」\x27]',compact,re.I)
+    if len(set(values))>1 and re.search(r'locked|lockout|锁定|总开关',compact,re.I):
+        issues.append(issue("switch_position_conflict","fail","Conflicting quoted positions on a lockout page. Check original.",values=values))
+    if re.search(r'(?<!not )(?<!no )\blater\s+than\b',compact,re.I) and '不迟于' in compact:
+        issues.append(issue("timing_translation_review","warning","Potential timing conflict. Verify both printed columns."))
+    for note in config["pages"].get(str(row["page"]),{}).get("source_notes",[]):
+        issues.append(issue("source_review_required","fail",note))
+    for m in list(re.finditer(r'\\(?:text|times|pm|leq?|geq?|circ|varnothing|mathrm|frac|diameter)(?![a-zA-Z])|\$[^$\n]*\d[^$\n]*\$',text))[:20]:
+        issues.append(issue("math_markup_residue","fail","Possible equation markup. Check original symbols.",raw=m.group()))
+    if kind in ("mechanical","electrical"):
+        issues.append(issue("drawing_requires_source","warning","Labels for retrieval only. Connections and diagram geometry unverified."))
     for m in list(CODE_RESIDUE.finditer(text))[:20]:
         issues.append(issue("code_residue_candidate","fail","Unexpected markup/program syntax candidate; may be printed source text",raw=m.group(0)))
     # Explicit broken state-code fragments, not ordinary PLC codes.

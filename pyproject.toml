@@ -18,5 +18,5 @@ techdoc-pdf = "techdoc_pdf:main"
 techdoc-index = "techdoc_index:main"
 
 [tool.setuptools]
-py-modules = ["techdoc_pdf", "techdoc_index", "techdoc_qc"]
+py-modules = ["techdoc_pdf", "techdoc_index", "techdoc_qc", "techdoc_evidence"]
 

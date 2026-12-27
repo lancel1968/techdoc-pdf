@@ -265,3 +265,21 @@ The runner records original group/page, QA status and attempts, source-image
 stream preservation, required-token and layout checks. It fails if a regression
 assertion fails, independently of whether a deliberately difficult page is
 correctly flagged by QC. The actual private sample files stay off GitHub.
+
+### 工业手册双语复核
+
+安装本地 Tesseract 的 eng 和 chi_sim 语言包后，运行
+
+```sh
+techdoc-index build manual.pdf manual-index --language eng+chi_sim --evidence
+```
+
+桌面版“分类 + OCR 检索”启用同一选项。CLI 默认保留基础检索与风险清单，加上 `--evidence` 会额外生成图纸分区和局部 OCR。原始 OCR、原页和检索文本分别保存。输出包含原书内容，须保存在私有目录。
+
+* `retrieval.jsonl` 按版面区域导出检索片段，过滤孤立装饰行和页边内容，去掉部分中文断字空格，转换常见数学标记。每条含来源、页码、页面坐标和质检状态。请保留原文证据，勿将检索片段直接写入采购或维修数据库。
+* `critical_fields.csv` 和同名 JSONL 汇总候选标号、单位、开关位置及异常，`verified=false`。CSV 适于复核，原始字段以 JSONL 为准。CSV 导入时强制使用文本格式。相似字符检索包含 D/0，仅提示候选。
+* `positions.csv` 保留同一水平行的 Pos. 和两侧说明。连续对齐的 Pos. 可重新读取局部图像，不按递增规律填补未识别的数字。
+* `cell_evidence.jsonl` 保存成对三列表的列边界和独立识别结果。`table_records.jsonl` 及同名 CSV 按第一列单元格分组，保留每一列的子单元格列表。side 0 为左表，1 为右表。数组长度不同时，不能按下标推断原因与措施一一对应。相邻同类表格只给出可能的上一页链接。无边框、跨栏、倾斜严重、表头缺失或其他列数的表格仍需原页核验。
+* `drawing_tiles.pdf` 为自动归类为机械和电气图的页面生成四个重叠区域及底部条带，`drawing_map.csv` 映射原页。归类与标题栏位置可能有误。切图只用于定位，未推断线路连接。PDF 裁切不提供脱敏。
+* `evidence_summary.json` 记录二次处理覆盖范围及出错页面。基础 QC 的通过不保证单元格、中文、符号、数值和图纸正确。核对 primary PDF 与原件后才可用于实际业务。
+* 本地 QC 配置支持 `{"pages":{"5":{"source_notes":["中英文时间描述待厂家复核"]}}}`。已知原文矛盾会保留失败状态，重跑无法清除该人工标记。禁止自动补齐空引号中的数值或改写译文。

@@ -19,6 +19,7 @@ import urllib.request
 
 import fitz
 import techdoc_qc as qc
+import techdoc_evidence as ev
 import numpy as np
 from PIL import Image, ImageFilter
 from scipy import ndimage
@@ -251,7 +252,7 @@ def merge(index_dir, processed_dir, target):
 def make_browser(out, rows, pdf_name):
     # File:// compatible: data embedded; no network, no external dependencies.
     data=[{"page":r["page"],"type":r["type"],"thumb":r["thumbnail"],
-           "review":r["review"],"native":r.get("native_text",""),"ocr":r.get("ocr_text",""),"structured":r.get("structured_text",""),
+           "clean":r.get("retrieval_text",""),"review":r["review"],"native":r.get("native_text",""),"ocr":r.get("ocr_text",""),"structured":r.get("structured_text",""),
            "vision":r.get("vision_description","")+" "+" ".join(r.get("vision_labels",[]))} for r in rows]
     payload=json.dumps(data,ensure_ascii=False).replace("<","\\u003c")
     aliases=json.dumps(ALIASES,ensure_ascii=False).replace("<","\\u003c")
@@ -268,11 +269,11 @@ article{background:white;border:1px solid #dce4da;border-radius:12px;padding:15p
 <script>const rows=__DATA__, aliases=__ALIASES__, labels=__LABELS__, pdf=__PDF__;const q=document.getElementById('q'),typ=document.getElementById('type'),expand=document.getElementById('expand'),candidate=document.getElementById('candidate'),results=document.getElementById('results');let limit=48;
 for(const [key,label] of Object.entries(labels)){const o=document.createElement('option');o.value=key;o.textContent=label;typ.append(o)}
 function node(tag,txt){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e}
-function idKey(v){return v.replace(/^[.:_\\/-]+|[.:_\\/-]+$/g,'').toUpperCase().replace(/[ILOSB]/g,c=>({I:'1',L:'1',O:'0',S:'5',B:'8'}[c]))}
+function idKey(v){return v.replace(/^[.:_\\/-]+|[.:_\\/-]+$/g,'').toUpperCase().replace(/[DILOSB]/g,c=>({D:'0',I:'1',L:'1',O:'0',S:'5',B:'8'}[c]))}
 function idMatches(text,q){if(!/^[A-Z0-9][A-Z0-9:._\\/-]{2,39}$/i.test(q)||!/[0-9]/.test(q))return [];return [...new Set((text.match(/[A-Z0-9][A-Z0-9:._\\/-]{2,39}/gi)||[]).filter(v=>v.toLowerCase()!==q&&idKey(v)===idKey(q)))];}
-function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.native+' '+r.ocr+' '+r.structured).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;const fuzzy=candidate.checked&&s&&score===0?idMatches(r.native+' '+r.ocr,s):[];return{r,score:score+(fuzzy.length ? 0.5 : 0),fuzzy}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
+function render(){let s=q.value.trim().toLowerCase();let terms=[s];if(s&&expand.checked){for(const [key,v] of Object.entries(aliases))if(s.includes(key)||v.includes(s))terms.push(...v)}let matches=rows.filter(r=>!typ.value||r.type===typ.value).map(r=>{let source=(r.clean+' '+r.native+' '+r.ocr+' '+r.structured).toLowerCase(),vis=r.vision.toLowerCase();let score=s?terms.reduce((n,t)=>n+(t&&source.includes(t)?3:0)+(t&&vis.includes(t)?1:0),0):1;const fuzzy=candidate.checked&&s&&score===0?idMatches(r.native+' '+r.ocr,s):[];return{r,score:score+(fuzzy.length ? 0.5 : 0),fuzzy}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.page-b.r.page);
 results.replaceChildren();document.getElementById('count').textContent=matches.length+' 页匹配';document.getElementById('more').hidden=matches.length<=limit;
-for(const {r,fuzzy} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));if(fuzzy.length)d.append(node('small',' · OCR候选（需核对原图） '+fuzzy.join(', ')));let body=[r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.concat(fuzzy.map(v=>v.toLowerCase())).filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
+for(const {r,fuzzy} of matches.slice(0,limit)){let a=node('article'),img=node('img');img.src=r.thumb;img.loading='lazy';a.append(img);let d=node('div'),link=node('a','第 '+r.page+' 页 · '+labels[r.type]);link.href=pdf+'#page='+r.page;link.target='_blank';d.append(link);if(r.review)d.append(node('small',' · 待核对'));if(fuzzy.length)d.append(node('small',' · OCR候选（需核对原图） '+fuzzy.join(', ')));let body=[r.clean,r.native,r.ocr].filter(Boolean).join('\\n')||r.vision||'无可提取文字';let ii=terms.concat(fuzzy.map(v=>v.toLowerCase())).filter(Boolean).map(t=>body.toLowerCase().indexOf(t)).filter(x=>x>=0);let at=ii.length?Math.min(...ii):0;d.append(node('p',body.slice(Math.max(0,at-65),Math.max(0,at-65)+430)));if(r.vision)d.append(node('small','AI 图像描述（未核验） '+r.vision.slice(0,180)));a.append(d);results.append(a)}}
 for(const e of [q,typ,expand,candidate])e.addEventListener('input',()=>{limit=48;render()});document.getElementById('more').onclick=()=>{limit+=48;render()};render();</script></html>"""
     values={"__DATA__":payload,"__ALIASES__":aliases,"__LABELS__":labels,"__PDF__":json.dumps(pdf_name)}
     (out/"search.html").write_text(re.sub(r"__(?:DATA|ALIASES|LABELS|PDF)__",lambda m: values[m.group()],template),encoding="utf-8")
@@ -306,6 +307,7 @@ def _set_selected(row,attempts,index,conflict=None):
     row["_layer_base"]=str(base) if base is not None else None
     row["layout"]=info["layout"]
     row["structured_text"]=_structured_text(info["layout"])
+    row["retrieval_text"]="\n".join(b["text"] for b in ev.retrieval_blocks(row))
     row["protected_tokens"]=info["protected_tokens"]
     row["domain_terms"]=info["domain_terms"]
     issues=list(info["issues"])
@@ -357,7 +359,7 @@ def _verify_searchable(target,rows,config):
     return document_issues,bad
 
 def build(source, out, *, language="eng", dpi=220, technical_dpi=300, retry_dpi=400, jobs=4, ocr=True, tesseract="tesseract",
-          correction_file=None, vision_model=None, semantic_model=None, cache_dir=None, use_cache=True, qc_config=None):
+          correction_file=None, vision_model=None, semantic_model=None, cache_dir=None, use_cache=True, qc_config=None, with_evidence=False):
     source,out=Path(source),Path(out)
     if not 120<=dpi<=500 or not 120<=technical_dpi<=500 or not max(dpi,technical_dpi)<retry_dpi<=600 or not 1<=jobs<=12:
         raise ValueError("Initial DPI 120–500; retry DPI must be higher (up to 600); jobs 1–12")
@@ -491,9 +493,11 @@ def build(source, out, *, language="eng", dpi=220, technical_dpi=300, retry_dpi=
                 writer=csv.DictWriter(fp,fieldnames=keys,extrasaction="ignore");writer.writeheader()
                 writer.writerows([{**r,"qc_status":r["qc"]["status"]} for r in rows])
             report=qc.write_reports(out,rows,document_issues)
+            derived=ev.export(out,{"source":source.name,"source_sha256":digest,"language":language,"pages":rows},
+                              deep=ocr and with_evidence,exe=tesseract,cache=cache_dir/"cells" if cache_dir else None,draw=with_evidence)
             make_browser(out,rows,"searchable.pdf")
             if semantic_model:build_embeddings(out,rows,semantic_model)
-            summary={"pages":len(rows),"types":dict(collections.Counter(r["type"] for r in rows)),
+            summary={"evidence":derived,"pages":len(rows),"types":dict(collections.Counter(r["type"] for r in rows)),
                      "ocr":dict(collections.Counter(r["ocr_status"] for r in rows)),
                      "review":sum(r["review"] for r in rows),
                      "vision":dict(collections.Counter(r.get("vision_status","disabled") for r in rows)),
@@ -509,7 +513,7 @@ def build_embeddings(out,rows,model):
     encoder=SentenceTransformer(str(model_path),local_files_only=True,trust_remote_code=False)
     texts=[];page_numbers=[]
     for r in rows:
-        text="\n".join([r["native_text"],r.get("ocr_text",""),r.get("vision_description","")," ".join(r.get("vision_labels",[]))])
+        text="\n".join([r.get("retrieval_text") or r["native_text"] or r.get("ocr_text",""),r.get("vision_description","")," ".join(r.get("vision_labels",[]))])
         for offset in range(0,max(1,len(text)),700):
             texts.append(text[max(0,offset-120):offset+700] or LABELS[r["type"]]);page_numbers.append(r["page"])
     vectors=encoder.encode(texts,normalize_embeddings=True,show_progress_bar=True)
@@ -518,7 +522,7 @@ def build_embeddings(out,rows,model):
 
 def ocr_identifier_key(value):
     """OCR-confusable glyphs are candidates only, never exact identifiers."""
-    return value.strip(".:-_/").upper().translate(str.maketrans({"I":"1","L":"1","O":"0","S":"5","B":"8"}))
+    return value.strip(".:-_/").upper().translate(str.maketrans({"D":"0","I":"1","L":"1","O":"0","S":"5","B":"8"}))
 
 def identifier_candidates(text, query):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._/-]{2,39}",query) or not re.search(r"[0-9]",query):
@@ -547,7 +551,7 @@ def search(index_dir,query,*,kind=None,limit=10,semantic=False,ocr_candidates=Fa
     found=[]
     for r in rows:
         if kind and r["type"]!=kind: continue
-        text=r["native_text"]+"\n"+r.get("ocr_text","")+"\n"+r.get("structured_text","")
+        text=r.get("retrieval_text","")+"\n"+r["native_text"]+"\n"+r.get("ocr_text","")+"\n"+r.get("structured_text","")
         vis=r.get("vision_description","")+" "+" ".join(r.get("vision_labels",[]))
         hits=[a for a in alternatives if a in text.casefold()]
         vh=[a for a in alternatives if a in vis.casefold()]
@@ -572,6 +576,7 @@ def main(argv=None):
     b.add_argument("--vision-model",help="Opt-in: installed local Ollama vision model")
     b.add_argument("--semantic-model",type=Path,help="Existing local sentence-transformers model directory")
     b.add_argument("--cache-dir",type=Path);b.add_argument("--no-cache",action="store_true")
+    b.add_argument("--evidence",action="store_true",help="Read paired table cells separately and save overlapping original drawing tiles")
     b.add_argument("--qc-config",type=Path,help="Local domain terms, protected regex, page count and reference tokens")
     b.add_argument("--allow-qc-fail",action="store_true",help="Keep a successful CLI exit even if reported QC fails")
     s=sub.add_parser("search");s.add_argument("index",type=Path);s.add_argument("query")
@@ -582,7 +587,7 @@ def main(argv=None):
     if a.command=="build":
         result=build(a.source,a.output,language=a.language,dpi=a.dpi,technical_dpi=a.technical_dpi,retry_dpi=a.retry_dpi,jobs=a.jobs,
             ocr=not a.no_ocr,tesseract=a.tesseract,correction_file=a.overrides,vision_model=a.vision_model,
-            semantic_model=a.semantic_model,cache_dir=a.cache_dir,use_cache=not a.no_cache,qc_config=a.qc_config)
+            semantic_model=a.semantic_model,cache_dir=a.cache_dir,use_cache=not a.no_cache,qc_config=a.qc_config,with_evidence=a.evidence)
         print(json.dumps(result,ensure_ascii=False))
         if not a.allow_qc_fail and not result["qc_gate_passed"]:raise SystemExit(2)
     elif a.command=="search": print(json.dumps(search(a.index,a.query,kind=a.type,limit=a.limit,semantic=a.semantic,ocr_candidates=a.ocr_candidates),ensure_ascii=False,indent=2))
