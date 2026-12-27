@@ -172,7 +172,7 @@ disagreement, missing reference tokens, or very low engine confidence can
 trigger a single higher-DPI retry. The final assembled PDF is also checked.
 Both attempts, selected result, reasons and protected-token disagreements are
 recorded. A retry that loses recognized parts-table semantics cannot silently
-turn a failed page into a pass. QC is conservative and heuristic; a fail
+turn a failed page into a pass. Graphic pages use a lower confidence failure threshold because schematic symbols and panel graphics can resemble letters; unconfirmed graphic grids are warnings. QC is conservative and heuristic; a fail
 requests human verification and does not establish actual source error.
 
 ### Structured results
