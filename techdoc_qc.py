@@ -294,11 +294,11 @@ def unruled_column_candidates(words,size,layout):
                        "unassigned_words":[{"text":w["text"],"bbox":w["bbox"],"word_index":w["index"]} for w in unresolved]})
     return result
 
-def layout_words(words,size,geometry,patterns=None):
+def layout_words(words,size,geometry,patterns=None,*,allow_gutter=True,use_grids=True):
     """Block by page/table/column, then align lines and bilingual rows by coordinates."""
     ws=normalized_words(words,size)
     tables=[];assigned=set();warnings=[]
-    for g in geometry.get("grids",[]):
+    for g in geometry.get("grids",[]) if use_grids else []:
         table,ids=extract_grid(g,[w for w in ws if w["index"] not in assigned],len(tables))
         if not any(c["text"] for r in table["rows"] for c in r["cells"]):continue
         tables.append(table);assigned.update(ids)
@@ -306,7 +306,7 @@ def layout_words(words,size,geometry,patterns=None):
     head=[w for w in remaining if _center(w)[1]<.13]
     foot=[w for w in remaining if _center(w)[1]>.89]
     body=[w for w in remaining if .13<=_center(w)[1]<=.89]
-    gutter=_gutter(body)
+    gutter=_gutter(body) if allow_gutter else None
     blocks=[];pairs=[];ambiguous=[]
     if head:blocks.append({"region":"header","lines":_lines(head)})
     if gutter is not None:
@@ -367,9 +367,19 @@ def assess(row,result,geometry,config,language):
     text=result.get("ocr_text","") or row.get("native_text","")
     words=result.get("ocr_words",[])
     size=result.get("ocr_image_size",row.get("ocr_image_size",[1,1]))
-    layout=layout_words(words,size,geometry,config["protected_patterns"]) if words else {"blocks":[],"gutter":None,"bilingual_rows":[],"tables":[],"paired_tables":[],"issues":[]}
+    kind=row["type"]
+    strong_table=bool(re.search(r"spare\s*parts|part\s*no\.?|pos\.?\s*no\.?|maintenance\s*record|alarm\s*list|fault\s+cause|cause\s+remedy|LED\s+example|零件表|备件表",text,re.I))
+    allow_gutter=kind in ("text","table","illustrated") or (kind=="review" and "chapter" in text.casefold())
+    use_grids=kind in ("table","text") or strong_table
+    layout=layout_words(words,size,geometry,config["protected_patterns"],allow_gutter=allow_gutter,use_grids=use_grids) if words else {"blocks":[],"gutter":None,"bilingual_rows":[],"tables":[],"paired_tables":[],"issues":[]}
     layout["unruled_columns"]=unruled_column_candidates(words,size,layout)
     issues=list(layout["issues"])
+    if geometry.get("grids") and not use_grids:
+        issues.append(issue("graphic_grid_candidate","warning","Ruled graphics without a reliable table heading; not treated as table cells"))
+    if kind in ("illustrated","review"):
+        for flag in issues:
+            if flag["code"]=="bilingual_gutter_crossing":flag["severity"]="warning"
+            if flag["code"]=="table_column_or_row_crossing" and not strong_table:flag["severity"]="warning"
     status=result.get("ocr_status","disabled")
     nonspace=sum(not c.isspace() for c in text)
     if geometry.get("blank_candidate"):
@@ -384,12 +394,13 @@ def assess(row,result,geometry,config,language):
         issues.append(issue("invalid_ocr_layer","fail","OCR layer missing or has no extractable text"))
     if status=="ok":
         confidence=result.get("ocr_confidence")
-        if confidence is not None and confidence<62:
-            issues.append(issue("low_ocr_confidence","fail","Mean engine word confidence below 62",confidence=confidence))
+        threshold=42 if kind in ("illustrated","mechanical","electrical","review") else 62
+        if confidence is not None and confidence<threshold:
+            issues.append(issue("low_ocr_confidence","fail","Mean engine word confidence below page-category threshold",confidence=confidence,threshold=threshold))
         elif confidence is not None and confidence<75:
             issues.append(issue("low_ocr_confidence","warning","Mean engine word confidence below 75",confidence=confidence))
         # Text-bearing source bands where no OCR box was found. Limited to prose/table-like pages.
-        if row["type"] in ("text","table","review") and geometry.get("text_bands"):
+        if (row["type"] in ("text","table") or (row["type"]=="review" and "chapter" in text.casefold())) and geometry.get("text_bands"):
             observed=collections.Counter()
             for w in normalized_words(words,size):
                 x,y=_center(w);observed[(min(9,int(y*10)),min(3,int(x*4)))]+=1
@@ -409,7 +420,7 @@ def assess(row,result,geometry,config,language):
         issues.append(issue("bilingual_language_unavailable","warning","Two-column candidate processed without Chinese OCR language"))
     # Known table headers without reliable structured cells (including borderless tables).
     if status=="ok" and not layout["tables"] and re.search(r"(?i)\b(?:pos\.?\s*no\.?|part\s*no\.?|LED\s+example|parameter\s+value)\b",text):
-        issues.append(issue("borderless_table_candidate","fail","Possible unruled table requires structured review; do not infer rows or part numbers"))
+        issues.append(issue("borderless_table_candidate","fail" if strong_table else "warning","Possible unruled table requires structured review; do not infer rows or part numbers"))
     for m in list(re.finditer(r"(?<![A-Za-z0-9])(?:[0-9OIlS]*[OIlS][0-9OIlS]*\d|\d[0-9OIlS]*[OIlS][0-9OIlS]*)\s*(?:ms|mm|kg|kW|Hz|bar|rpm)(?![A-Za-z])",text))[:20]:
         issues.append(issue("suspect_unit_glyph","warning","Possible OCR digit/letter confusion in a unit value; raw text retained",raw=m.group(0)))
     protected=_protected_in_text(text,config["protected_patterns"])
